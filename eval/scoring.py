@@ -19,6 +19,7 @@ from eval.result_schema import (
     Fixture,
     FixtureResult,
     GateVerdict,
+    JsonObject,
     PassCount,
     RecoverySummary,
     Score,
@@ -37,6 +38,25 @@ def is_negative(fixture: Fixture) -> bool:
     cannot serve, where calling anything is the failure.
     """
     return bool(fixture.get("expect_no_tool"))
+
+
+FEEDBACK_TOOL = "shopware-mcp-feedback"
+
+
+def is_decline(fixture: Fixture, tool: str, arguments: JsonObject) -> bool:
+    """Whether a call on a negative fixture is the model saying "nothing fits".
+
+    The feedback tool's own description tells the model to call it when "no tool
+    or toolset fits the task", with category `missing_capability`. On a negative
+    fixture that is the decline itself, put in writing, and grading it as a
+    wrong tool punished the description for working: the primary model did it on
+    two negatives in the first run against iteration 5. It sends nothing, so it
+    is as free as a meta call.
+
+    Only that category. A feedback call claiming a tool error or a loop on a
+    request nothing could serve is still an answer, and still the failure.
+    """
+    return is_negative(fixture) and tool == FEEDBACK_TOOL and arguments.get("category") == "missing_capability"
 
 
 def is_correct(selected_tool: str | None, fixture: Fixture, fail_reason: str | None = None) -> bool:

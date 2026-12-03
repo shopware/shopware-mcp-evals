@@ -443,6 +443,16 @@ class OAuthFlow:
         )
         servers = as_list(prm.get("authorization_servers"))
         self.issuer = str(servers[0]) if servers else ""
+        if not self.issuer:
+            # Nothing to derive the RFC 8414 URL from. Building it anyway gives
+            # ":///.well-known/…", which the transport cannot parse, and that
+            # aborted the rest of the suite instead of failing this one check.
+            self.check(
+                "authorization server metadata at the RFC 8414 URL",
+                False,
+                f"no authorization_servers in the protected resource metadata (HTTP {prm_reply.status} {prm_url})",
+            )
+            return False
         asm_url = authorization_server_metadata_url(self.issuer)
         asm_reply = self.http("GET", asm_url)
         asm = asm_reply.json()

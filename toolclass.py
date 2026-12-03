@@ -48,8 +48,10 @@ CORE_DRY_RUNNABLE = frozenset(
         "merchant-cart-checkout",
         "merchant-product-create",
         "shopware-entity-delete",
+        "shopware-entity-sync",
         "shopware-entity-upsert",
         "shopware-order-state",
+        "shopware-state-transition",
         "shopware-system-config-write",
         "shopware-theme-config",
     }
@@ -76,6 +78,7 @@ CORE_READ_ONLY = frozenset(
         "shopware-entity-read",
         "shopware-entity-schema",
         "shopware-entity-search",
+        "shopware-mcp-feedback",  # returns a scrubbed report and a link; sends nothing
         "shopware-system-config-read",
         "shopware-tool-search",
         "shopware-toolset-enable",

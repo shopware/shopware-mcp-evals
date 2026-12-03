@@ -222,6 +222,8 @@ def test_the_entity_resolvers_ask_core_entity_search(monkeypatch: pytest.MonkeyP
     assert E.PLACEHOLDER_RESOLVERS["product_id"](EP) == "product-1"
     assert E.PLACEHOLDER_RESOLVERS["customer_id"](EP) == "customer-1"
     assert E.PLACEHOLDER_RESOLVERS["order_id"](EP) == "order-1"
+    assert E.PLACEHOLDER_RESOLVERS["order_transaction_id"](EP) == "order_transaction-1"
+    assert E.PLACEHOLDER_RESOLVERS["order_delivery_id"](EP) == "order_delivery-1"
 
 
 def test_an_entity_resolver_returns_none_on_an_empty_shop(monkeypatch: pytest.MonkeyPatch) -> None:
