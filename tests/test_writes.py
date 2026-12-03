@@ -1,0 +1,177 @@
+"""functional/writes.py against a fake server shaped like iteration 5 on the trunk lane.
+
+The refusals below are the ones the lane answered on integration/mcp-iteration-5
+(b7784a460c5): the codes, and the pointer or the suggestion in the message. The
+fake switches each one off to show that the check notices, and drops the two
+parameters to show that an older build is a skip, not a failure.
+"""
+
+import json
+from collections.abc import Callable
+from typing import cast
+
+import pytest
+
+from eval.result_schema import JsonObject, McpResponse, as_object
+from functional import writes as W
+from functional.reporting import Reporter
+from mcp_client import Endpoint, admin_endpoint
+from mcp_result import ToolError, ToolOutcome
+from tests.stubs import const
+
+EP: Endpoint = admin_endpoint("SWUAadmin", "secret", base_url="http://shop.example")
+ID = {"product": "p1", "tax": "t1"}
+CATEGORY_FIELDS: list[JsonObject] = [
+    {"name": "type", "allowedValues": ["page", "link", "folder"], "strict": False},
+    {"name": "linkType", "allowedValues": ["category", "product"], "strict": False},
+]
+
+type Answer = Callable[[str, JsonObject], ToolOutcome]
+
+
+def ok(text: str, data: object = None) -> ToolOutcome:
+    return ToolOutcome(shape="legacy", texts=(text,), envelope={"success": True, "data": data})
+
+
+def err(code: str, message: str) -> ToolOutcome:
+    return ToolOutcome(shape="legacy", error=ToolError(message=message, code=code))
+
+
+def lane_answer(tool: str, args: JsonObject) -> ToolOutcome:
+    """What the trunk lane answered, call by call."""
+    if tool == W.SCHEMA:
+        fields = [dict(f) for f in CATEGORY_FIELDS]
+        if args.get("includeStoredValues"):
+            fields[1]["storedValues"] = [""]
+        return ok("{}", {"entity": "category", "fields": fields})
+    payload = as_object(cast(object, json.loads(str(args["payload"]))))
+    mode = args.get("mode")
+    if mode == "create" and "id" in payload:
+        return err("invalid_arguments", 'Nothing was written, mode "create" does not match the stored data')
+    if mode == "update" and payload.get("id") == W.PHANTOM:
+        return err("invalid_arguments", 'Nothing was written, mode "update" does not match the stored data')
+    if "stok" in payload:
+        return err("unknown_field", 'record 0, /stok: Unknown field "stok" on "product". Did you mean "stock"?')
+    if "manufacturer" in payload:
+        return err("read_only_field", "record 0, /manufacturer/createdAt: set by the system")
+    if "id" in payload and ("createdAt" in payload or "updatedAt" in payload):
+        field = "createdAt" if "createdAt" in payload else "updatedAt"
+        return err("read_only_field", f"record 0, /{field}: set by the system")
+    return ok('[{"entity":"tax","operation":"insert"}]')
+
+
+def run(
+    monkeypatch: pytest.MonkeyPatch,
+    answer: Answer = lane_answer,
+    params: dict[str, set[str]] | None = None,
+    ids: dict[str, str] = ID,
+) -> dict[str, tuple[str, str]]:
+    calls: list[tuple[str, JsonObject]] = []
+
+    def call(_session: str, tool: str, args: JsonObject, endpoint: Endpoint = EP) -> McpResponse:
+        assert endpoint is EP
+        calls.append((tool, args))
+        return {}
+
+    def read(_resp: McpResponse) -> ToolOutcome:
+        tool, args = calls[-1]
+        return answer(tool, args)
+
+    default = {W.UPSERT: {"entity", "payload", "dryRun", "mode"}, W.SCHEMA: {"entity", "includeStoredValues"}}
+
+    def parameters(_endpoint: Endpoint) -> dict[str, set[str]]:
+        return default if params is None else params
+
+    def first_entity_id(_session: str, _endpoint: Endpoint, entity: str) -> str:
+        return ids.get(entity, "")
+
+    monkeypatch.setattr(W, "parameters", parameters)
+    monkeypatch.setattr(W, "mcp_init", const(("s-1", "")))
+    monkeypatch.setattr(W.lane, "first_entity_id", first_entity_id)
+    monkeypatch.setattr(W, "mcp_call", call)
+    monkeypatch.setattr(W, "read_result", read)
+    rep = Reporter("x", color=False)
+    W.verify_writes(rep, EP)
+    assert all(args.get("dryRun") is True for tool, args in calls if tool == W.UPSERT), "a write left dryRun"
+    return {r["label"]: (r["status"], str(r.get("error") or r.get("reason") or "")) for r in rep.records}
+
+
+def test_everything_passes_on_the_lane(monkeypatch: pytest.MonkeyPatch) -> None:
+    results = run(monkeypatch)
+
+    assert {status for status, _ in results.values()} == {"pass"}
+    assert set(results) == {*W.UPSERT_LABELS, W.STORED_VALUES}
+
+
+def test_a_server_without_iteration_5_is_a_skip_per_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    results = run(monkeypatch, params={W.UPSERT: {"entity", "payload"}, W.SCHEMA: {"entity"}})
+
+    assert {status for status, _ in results.values()} == {"skipped"}
+    assert all("shopware/shopware#22035" in reason for _, reason in results.values())
+
+
+def overriding(label_tool: str, outcome: ToolOutcome, when: Callable[[JsonObject], bool]) -> Answer:
+    def answer(tool: str, args: JsonObject) -> ToolOutcome:
+        return outcome if tool == label_tool and when(args) else lane_answer(tool, args)
+
+    return answer
+
+
+@pytest.mark.parametrize(
+    "label,answer,expected",
+    [
+        (
+            W.MODE_CREATE,
+            overriding(W.UPSERT, ok('[{"operation":"update"}]'), lambda a: a.get("mode") == "create"),
+            "accepted, expected invalid_arguments",
+        ),
+        (
+            W.UNKNOWN_FIELD,
+            overriding(W.UPSERT, err("unknown_field", "record 0, /stok: Unknown field"), lambda a: "stok" in str(a)),
+            "without ['\"stock\"']",
+        ),
+        (
+            W.UPDATED_AT,
+            overriding(W.UPSERT, err("invalid_arguments", "nope"), lambda a: "updatedAt" in str(a)),
+            "invalid_arguments, expected read_only_field",
+        ),
+        (
+            W.CREATED_ON_CREATE,
+            overriding(W.UPSERT, err("read_only_field", "/createdAt"), lambda a: '"id"' not in str(a["payload"])),
+            "refused: read_only_field",
+        ),
+        (
+            W.STORED_VALUES,
+            overriding(
+                W.SCHEMA,
+                ok("{}", {"fields": [{"name": "type", "allowedValues": ["page"], "storedValues": ["page"]}]}),
+                lambda a: True,
+            ),
+            "storedValues without includeStoredValues",
+        ),
+        (
+            W.STORED_VALUES,
+            overriding(
+                W.SCHEMA,
+                ok("{}", {"fields": [{"name": "type", "allowedValues": ["page"], "storedValues": ["page"]}]}),
+                lambda a: bool(a.get("includeStoredValues")),
+            ),
+            "storedValues repeat allowedValues",
+        ),
+        (W.STORED_VALUES, overriding(W.SCHEMA, ok("{}", {"fields": []}), lambda a: True), "no fields"),
+        (W.STORED_VALUES, overriding(W.SCHEMA, err("not_found", "gone"), lambda a: True), "failed"),
+    ],
+)
+def test_each_check_notices_its_regression(
+    monkeypatch: pytest.MonkeyPatch, label: str, answer: Answer, expected: str
+) -> None:
+    status, error = run(monkeypatch, answer)[label]
+
+    assert status == "fail" and expected in error
+
+
+def test_a_lane_without_records_skips_what_needs_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    results = run(monkeypatch, ids={})
+
+    skipped = {label for label, (status, _) in results.items() if status == "skipped"}
+    assert skipped == {W.MODE_CREATE, W.UNKNOWN_FIELD, W.CREATED_ON_UPDATE, W.CREATED_NESTED, W.UPDATED_AT}

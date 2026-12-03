@@ -606,6 +606,34 @@ def test_a_negative_fixture_may_search_first_and_still_pass(stub_search: list[st
     assert [m["tool"] for m in result.get("meta_calls") or []] == ["shopware-tool-search"]
 
 
+@pytest.mark.usefixtures("stub_mcp")
+def test_a_negative_fixture_passes_when_the_model_reports_the_capability_missing() -> None:
+    """What the feedback tool's description asks for when nothing fits: the
+    decline in writing, run like a meta call and never selected as an answer."""
+    feedback: tuple[str, JsonObject] = (
+        "shopware-mcp-feedback",
+        {"category": "missing_capability", "summary": "no labels"},
+    )
+
+    result = E.run_fixture_discovery("openai", ScriptedClient([feedback]), negative_fixture(), "m", None, 6)
+
+    assert result["passed"] is True
+    assert result["selected_tool"] is None
+    assert result.get("fail_reason") is None
+    assert [m["tool"] for m in result.get("meta_calls") or []] == ["shopware-mcp-feedback"]
+
+
+@pytest.mark.usefixtures("stub_mcp")
+def test_a_negative_fixture_fails_on_feedback_claiming_an_error() -> None:
+    """Only missing_capability is a decline; anything else is an answer."""
+    feedback: tuple[str, JsonObject] = ("shopware-mcp-feedback", {"category": "error", "summary": "it broke"})
+
+    result = E.run_fixture_discovery("openai", ScriptedClient([feedback]), negative_fixture(), "m", None, 6)
+
+    assert result["passed"] is False
+    assert result["selected_tool"] == "shopware-mcp-feedback"
+
+
 def test_payload_bytes_and_surface_tokens_are_recorded(stub_search: list[str]) -> None:
     """Surface at turn one is the price of v2's promise; the peak is what the
     model actually paid once discovery pulled tools in."""

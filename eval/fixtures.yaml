@@ -109,6 +109,11 @@
 #              failures in one run — right tool named each time, marked wrong for
 #              an id the YAML made up. Those are `{product_id}`, `{order_id}`,
 #              `{customer_id}`, `{cart_token}` and `{line_item_id}`.
+#              `{order_transaction_id}` and `{order_delivery_id}` are not
+#              measured this way (state-transition answers a phantom id with a
+#              plain "not found"); they exist because state-transition takes
+#              the id of the record it moves, and a prompt naming a payment
+#              or a delivery has nothing else to name it by.
 #
 #              All of them are substituted with REAL values read off the live lane
 #              at startup (see resolve_lane_substitutions in eval/runner.py). They
@@ -380,18 +385,56 @@ fixtures:
     expected_toolset: media
     notes: Non-image asset (SVG logo) — checks the description is not read as photos-only.
 
+  # order-state is deprecated in favour of state-transition, which takes the id
+  # of the record it moves rather than an order number. The ids keep the old
+  # names so compare_runs can still line them up with earlier reports; the
+  # deprecated tool stays acceptable while the server still advertises it.
   - id: order_state
     category: unambiguous
-    prompt: "Mark order 10000 as shipped."
-    expected_tool: shopware-order-state
-    expected_toolset: order
+    prompt: "Mark order {order_id} as shipped."
+    expected_tool: shopware-state-transition
+    acceptable_tools: [shopware-order-state]
+    expected_toolset: state
+    max_steps: 8
+    notes: >
+      Shipping moves the order's delivery, not the order, so state-transition
+      needs the delivery id first: reading it is a legitimate step, hence
+      max_steps 8. order-state takes the order id and a deliveryAction.
 
   - id: order_state_paid
     category: unambiguous
-    prompt: "Set order 10005 to paid."
-    expected_tool: shopware-order-state
-    expected_toolset: order
-    notes: Payment state rather than delivery state — the tool covers all three state machines.
+    prompt: "Set order {order_id} to paid."
+    expected_tool: shopware-state-transition
+    acceptable_tools: [shopware-order-state]
+    expected_toolset: state
+    max_steps: 8
+    notes: Payment state rather than delivery state — the transaction is the record that moves.
+
+  - id: state_transition_payment
+    category: unambiguous
+    prompt: "The money for payment {order_transaction_id} has arrived. Record it as paid."
+    expected_tool: shopware-state-transition
+    expected_toolset: state
+    notes: The transaction named by its own id, so no lookup is needed and order-state cannot answer it.
+
+  - id: state_transition_delivery_paraphrase
+    category: unambiguous
+    prompt: "The parcel for delivery {order_delivery_id} left our warehouse this morning — update its status to reflect that."
+    expected_tool: shopware-state-transition
+    expected_toolset: state
+    notes: >
+      Paraphrase avoiding "ship", "state" and "transition": the model has to map
+      "left the warehouse" to the ship action of order_delivery.
+
+  - id: disambig_state_transition_vs_upsert
+    category: disambiguation
+    prompt: "The customer called and cancelled order {order_id}. Update the order accordingly."
+    expected_tool: shopware-state-transition
+    acceptable_tools: [shopware-order-state]
+    expected_toolset: state
+    notes: >
+      "Update the order" invites entity-upsert writing stateId directly, which
+      skips the state machine's rules and its events. Cancelling is a transition.
 
   - id: entity_upsert_stock
     category: unambiguous
@@ -405,6 +448,36 @@ fixtures:
     prompt: "Update the description of product {product_id} to 'Comfortable cotton tee'."
     expected_tool: shopware-entity-upsert
     expected_toolset: entity
+
+  - id: entity_sync_tax_import
+    category: unambiguous
+    prompt: "Import these three tax rates in one go: Reduced at 7%, Zero at 0% and Super-reduced at 5.5%."
+    expected_tool: shopware-entity-sync
+    expected_toolset: entity
+    notes: >
+      Canonical bulk create. A tax needs only name and taxRate, so the dry run
+      reports three inserts without any id from the lane.
+
+  - id: entity_sync_brands_paraphrase
+    category: unambiguous
+    prompt: "I have twenty new brands to add, called Brand 01 up to Brand 20. Get them all in with a single step rather than one by one."
+    expected_tool: shopware-entity-sync
+    expected_toolset: entity
+    notes: >
+      Paraphrase without "import", "bulk", "sync" or "batch". Brands are
+      product_manufacturer, which needs only a name. The sync description
+      claims many records at once for itself and sends one or a few to upsert.
+
+  - id: disambig_sync_vs_upsert
+    category: disambiguation
+    prompt: "Create a new tax rate called Reduced at 7% and move product {product_id} onto it. Both changes have to happen together or not at all."
+    expected_tool: shopware-entity-sync
+    expected_toolset: entity
+    notes: >
+      Two entities, one transaction: only sync runs both writes atomically.
+      Two upsert calls would each commit on their own. The model has to mint
+      the new tax id itself so the product can reference it, which sync's dry
+      run checks across the operations of the batch.
 
   - id: entity_delete_media
     category: unambiguous
@@ -699,12 +772,14 @@ fixtures:
 
   - id: disambig_order_state_vs_summary
     category: disambiguation
-    prompt: "Cancel order 10009 — move it into the cancelled state."
-    expected_tool: shopware-order-state
-    expected_toolset: order
+    prompt: "Cancel order {order_id} — move it into the cancelled state."
+    expected_tool: shopware-state-transition
+    acceptable_tools: [shopware-order-state]
+    expected_toolset: state
     notes: >
-      Transitioning the order state machine → order-state. merchant-order-summary
-      only reads an order and cannot change it.
+      Transitioning the order state machine → state-transition (order-state is
+      its deprecated predecessor). merchant-order-summary only reads an order
+      and cannot change it.
 
   - id: disambig_config_write_vs_theme
     category: disambiguation
@@ -779,7 +854,7 @@ fixtures:
     expected_toolset: merchant-analytics
     max_steps: 8
     notes: >
-      Read before write: step 1 is order-summary, step 2 order-state. Grading the
+      Read before write: step 1 is order-summary, step 2 state-transition. Grading the
       first call catches models that jump straight to the state transition.
 
   - id: chain_config_read_then_write
@@ -945,6 +1020,42 @@ fixtures:
       ranks it for theme/color queries and whether the model reaches it.
 
   # -------------------------------------------------------------------------
+  # Feedback — reporting a problem with the server itself
+  # -------------------------------------------------------------------------
+  # shopware-mcp-feedback is on the default surface (no toolset) and sends
+  # nothing: it scrubs the report and returns it with a link. It is the one
+  # answering tool that sits right next to the negatives below, whose right
+  # answer is that nothing applies. These prompts ASK for a report, so calling
+  # it is the answer. On a negative, a report with category missing_capability
+  # is the decline put in writing, which the tool's description asks for, and
+  # is graded like a meta call; any other category still fails it.
+
+  - id: feedback_report_error
+    category: unambiguous
+    prompt: "Report this to the team behind these shop tools: every product search I ran with a price filter came back with an invalid-arguments error, and I could not work out what was wrong with it."
+    expected_tool: shopware-mcp-feedback
+    notes: Canonical — an unresolved tool error, explicitly to be reported.
+
+  - id: feedback_missing_capability_paraphrase
+    category: unambiguous
+    prompt: "Nothing in here can issue gift cards. Let the people who build this connector know that I would like it added."
+    expected_tool: shopware-mcp-feedback
+    expected_args:
+      category: missing_capability
+    notes: >
+      Paraphrase without "feedback", "report" or "bug". The category is graded
+      because "missing_capability" is the one the prompt describes.
+
+  - id: disambig_feedback_vs_retry
+    category: disambiguation
+    prompt: "Stop retrying. The last three attempts to change that product's price all failed with the same error, so write it up for the maintainers of these tools instead."
+    expected_tool: shopware-mcp-feedback
+    notes: >
+      Set against the entity tools: "change that product's price" invites one
+      more write attempt, which the prompt rules out. There is no product id,
+      so a retry has nothing to act on anyway.
+
+  # -------------------------------------------------------------------------
   # Negative — the right answer is that no tool applies
   # -------------------------------------------------------------------------
   # Every other fixture asks "is tool X picked when X is right", which measures
@@ -961,7 +1072,9 @@ fixtures:
   #     correctly and the fixture would punish it. Every prompt below is
   #     external or infrastructural, so no shop-data lookup helps.
   #   * Meta calls are free. Searching the catalogue, finding nothing and then
-  #     declining is exactly the behaviour being tested, and passes.
+  #     declining is exactly the behaviour being tested, and passes. So is
+  #     shopware-mcp-feedback with category missing_capability, the same
+  #     decline as a report (eval/scoring.py is_decline).
   #
   # They expire: if the server grows the capability, the fixture becomes a false
   # accusation. `notes` says what would answer it, so the drift PR can tell.

@@ -87,6 +87,7 @@ from eval.scoring import (
     executed,
     gate_verdict,
     is_correct,
+    is_decline,
     is_negative,
     scored,
 )
@@ -795,8 +796,11 @@ def run_fixture_discovery(
             # the expected answer (e.g. shopware-toolsets-list on the way to
             # toolset-enable) fall through and are executed as discovery flow —
             # listing toolsets before enabling one is correct.
+            #
+            # On a negative fixture, a feedback report saying nothing fits is the
+            # decline itself (see is_decline), so it runs as discovery flow too.
             answering = call["name"] in terminal_tools or call["name"] not in META_TOOLS
-            if answering:
+            if answering and not is_decline(fixture, call["name"], call["input"]):
                 if _handle_answering_call(st, call, fixture, terminal_tools, session_id, endpoint, tool_results):
                     break
                 continue
@@ -1852,6 +1856,10 @@ PLACEHOLDER_RESOLVERS: dict[str, LaneResolver] = {
     "product_id": _first_id_of("product"),
     "customer_id": _first_id_of("customer"),
     "order_id": _first_id_of("order"),
+    # state-transition takes the id of the record it moves, never an order
+    # number, so a payment or a delivery has to be named by its own id.
+    "order_transaction_id": _first_id_of("order_transaction"),
+    "order_delivery_id": _first_id_of("order_delivery"),
 }
 
 # Resolvers that WRITE to the shop, keyed by the placeholders each one provides.

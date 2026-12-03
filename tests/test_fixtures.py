@@ -250,9 +250,18 @@ def test_admin_meta_fixtures_target_default_surface_tools() -> None:
     assert not off_surface, f"meta fixtures targeting deferred tools: {off_surface}"
 
 
+DEPRECATED_TOOLS = {t["name"] for t in _snapshot["tools"] if t.get("description", "").startswith("Deprecated")}
+
+
 def test_every_advertised_admin_tool_is_covered() -> None:
-    """The drift guard: a new server-side tool must arrive with prompts."""
+    """The drift guard: a new server-side tool must arrive with prompts.
+
+    A deprecated tool counts where it is acceptable rather than expected: its
+    prompts move to the successor, and grading the model down for picking the
+    successor over a tool slated for removal would be backwards.
+    """
     counts = _counts(ADMIN)
+    counts.update(t for f in _positive(ADMIN) for t in f.get("acceptable_tools", []) if t in DEPRECATED_TOOLS)
     uncovered = {t: counts.get(t, 0) for t in sorted(SNAPSHOT_TOOLS) if counts.get(t, 0) < MIN_PROMPTS_PER_TOOL}
     assert not uncovered, f"tools in {SNAPSHOT.name} with fewer than {MIN_PROMPTS_PER_TOOL} prompts: {uncovered}"
 

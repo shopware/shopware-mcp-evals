@@ -76,6 +76,7 @@ Unless a row says otherwise, the principal is the administrator user key.
 | test case | axes | how | why not |
 |---|---|---|---|
 | Every admin tool in the check table answers a minimal call, dry-run where it mutates, and the result is asserted. | endpoint: admin. revision: all three. format: both. store: both. | auto: `static`, `revisions`, `next-major`, `session-store`. "(product, limit 1)", "(product by ID)" | Other principals: the allowlist matrix calls one probe tool per principal, not the table. |
+| entity-upsert refuses a `mode` that does not match the stored data, an unknown field (naming the closest one), and `createdAt` on an update or a nested record and `updatedAt` anywhere, and accepts `createdAt` on a new record. entity-schema adds `storedValues` only on request, never repeating `allowedValues`. All dry runs. | endpoint: admin. revision: all three. format: both. store: both. | auto: `static`, `revisions`, `next-major`, `session-store`. "mode=create refuses a stored record", "names the closest field for an unknown one", "refuses createdAt on a nested record", "adds storedValues only on request" | A server without iteration 5 (https://github.com/shopware/shopware/issues/22035) records one skip per check, read off the tools' input schemas. Variant inheritance on reads and the allowlist's resource-template entries are not checked yet. |
 
 ## Who calls: the allowlist matrix
 
