@@ -14,6 +14,7 @@ import pytest
 
 from eval.result_schema import JsonObject, McpResponse, as_object
 from functional import writes as W
+from functional.known_failures import KNOWN_FAILURES, match
 from functional.reporting import Reporter
 from mcp_client import Endpoint, admin_endpoint
 from mcp_result import ToolError, ToolOutcome
@@ -33,12 +34,32 @@ def ok(text: str, data: object = None) -> ToolOutcome:
     return ToolOutcome(shape="legacy", texts=(text,), envelope={"success": True, "data": data})
 
 
-def err(code: str, message: str) -> ToolOutcome:
-    return ToolOutcome(shape="legacy", error=ToolError(message=message, code=code))
+def err(code: str, message: str, suggestion: str | None = None) -> ToolOutcome:
+    details: JsonObject = {} if suggestion is None else {"suggestion": suggestion}
+    return ToolOutcome(shape="legacy", error=ToolError(message=message, code=code, details=details))
+
+
+KNOWN_ENTITIES = {"product", "tax", "category"}
+# What the lane suggests (c02503201c8); tax_rate is the known failure.
+SUGGESTIONS = {
+    "manufacturer": "product_manufacturer",
+    "products": "product",
+    "product_categry": "product_category",
+    "tax_rate": "tax_rule",
+}
+
+
+def entity_of(tool: str, args: JsonObject) -> str:
+    if tool == W.SYNC:
+        operations = cast(list[JsonObject], json.loads(str(args["operations"])))
+        return str(operations[0]["entity"])
+    return str(args["entity"])
 
 
 def lane_answer(tool: str, args: JsonObject) -> ToolOutcome:
     """What the trunk lane answered, call by call."""
+    if (entity := entity_of(tool, args)) not in KNOWN_ENTITIES:
+        return err("invalid_arguments", f'Entity "{entity}" not found.', SUGGESTIONS.get(entity))
     if tool == W.SCHEMA:
         fields = [dict(f) for f in CATEGORY_FIELDS]
         if args.get("includeStoredValues"):
@@ -50,6 +71,8 @@ def lane_answer(tool: str, args: JsonObject) -> ToolOutcome:
         return err("invalid_arguments", 'Nothing was written, mode "create" does not match the stored data')
     if mode == "update" and payload.get("id") == W.PHANTOM:
         return err("invalid_arguments", 'Nothing was written, mode "update" does not match the stored data')
+    if "rate" in payload:
+        return err("unknown_field", 'record 0, /rate: Unknown field "rate" on "tax". Did you mean "name"?', "name")
     if "stok" in payload:
         return err("unknown_field", 'record 0, /stok: Unknown field "stok" on "product". Did you mean "stock"?')
     if "manufacturer" in payload:
@@ -77,7 +100,10 @@ def run(
         tool, args = calls[-1]
         return answer(tool, args)
 
-    default = {W.UPSERT: {"entity", "payload", "dryRun", "mode"}, W.SCHEMA: {"entity", "includeStoredValues"}}
+    default = {tool: {"entity"} for tool in W.ENTITY_TOOLS} | {
+        W.UPSERT: {"entity", "payload", "dryRun", "mode"},
+        W.SCHEMA: {"entity", "includeStoredValues"},
+    }
 
     def parameters(_endpoint: Endpoint) -> dict[str, set[str]]:
         return default if params is None else params
@@ -92,15 +118,62 @@ def run(
     monkeypatch.setattr(W, "read_result", read)
     rep = Reporter("x", color=False)
     W.verify_writes(rep, EP)
-    assert all(args.get("dryRun") is True for tool, args in calls if tool == W.UPSERT), "a write left dryRun"
+    writes = (W.UPSERT, W.SYNC, W.DELETE)
+    assert all(args.get("dryRun") is True for tool, args in calls if tool in writes), "a write left dryRun"
     return {r["label"]: (r["status"], str(r.get("error") or r.get("reason") or "")) for r in rep.records}
 
 
-def test_everything_passes_on_the_lane(monkeypatch: pytest.MonkeyPatch) -> None:
+UNKNOWN_LABELS = {case.label for case in W.UNKNOWN_ENTITIES}
+# Fixed upstream, not deployed: both fail as known failures on the lane.
+KNOWN = {'unknown entity "tax_rate": every entity tool suggests tax', W.RATE_FIELD}
+
+
+def test_everything_passes_on_the_lane_but_the_known_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     results = run(monkeypatch)
 
+    assert {label for label, (status, _) in results.items() if status != "pass"} == KNOWN
+    for label in KNOWN:
+        assert match(label, results[label][1]) is not None, label
+    assert set(results) == {*W.UPSERT_LABELS, W.STORED_VALUES, *UNKNOWN_LABELS, W.RATE_FIELD}
+
+
+def test_the_known_failures_name_these_checks() -> None:
+    labels = {entry.label for entry in KNOWN_FAILURES}
+    assert labels >= KNOWN
+    assert labels & UNKNOWN_LABELS == {'unknown entity "tax_rate": every entity tool suggests tax'}
+
+
+def test_the_upstream_fix_passes_and_is_reported_as_recovered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Once deployed, both known failures pass and the reporter flags their entries."""
+
+    def fixed(tool: str, args: JsonObject) -> ToolOutcome:
+        if entity_of(tool, args) == "tax_rate":
+            return err("invalid_arguments", 'Entity "tax_rate" not found.', "tax")
+        if tool == W.UPSERT and "rate" in str(args["payload"]):
+            return err("unknown_field", "record 0, /rate", "taxRate")
+        return lane_answer(tool, args)
+
+    results = run(monkeypatch, fixed)
+
     assert {status for status, _ in results.values()} == {"pass"}
-    assert set(results) == {*W.UPSERT_LABELS, W.STORED_VALUES}
+    rep = Reporter("x", color=False)
+    for label in sorted(KNOWN):
+        rep.check_pass(label)
+    assert sorted(label for label, _ in rep.recovered) == sorted(KNOWN)
+    assert rep.exit_code == 0
+
+
+def test_every_entity_tool_is_asked_about_every_unknown_entity(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[tuple[str, str]] = []
+
+    def answer(tool: str, args: JsonObject) -> ToolOutcome:
+        if (entity := entity_of(tool, args)) not in KNOWN_ENTITIES:
+            asked.append((tool, entity))
+        return lane_answer(tool, args)
+
+    run(monkeypatch, answer)
+
+    assert set(asked) == {(tool, case.name) for tool in W.ENTITY_TOOLS for case in W.UNKNOWN_ENTITIES}
 
 
 def test_a_server_without_iteration_5_is_a_skip_per_check(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -160,6 +233,42 @@ def overriding(label_tool: str, outcome: ToolOutcome, when: Callable[[JsonObject
         ),
         (W.STORED_VALUES, overriding(W.SCHEMA, ok("{}", {"fields": []}), lambda a: True), "no fields"),
         (W.STORED_VALUES, overriding(W.SCHEMA, err("not_found", "gone"), lambda a: True), "failed"),
+        (
+            'unknown entity "manufacturer": every entity tool suggests product_manufacturer',
+            overriding(W.READ, err("invalid_arguments", "nope"), lambda a: a.get("entity") == "manufacturer"),
+            "entity-read: no suggestion",
+        ),
+        (
+            'unknown entity "products": every entity tool suggests product',
+            overriding(W.SEARCH, ok("[]"), lambda a: a.get("entity") == "products"),
+            "entity-search: accepted, expected invalid_arguments",
+        ),
+        (
+            'unknown entity "product_categry": every entity tool suggests product_category',
+            overriding(W.DELETE, err("not_found", "gone"), lambda a: a.get("entity") == "product_categry"),
+            "entity-delete: not_found, expected invalid_arguments",
+        ),
+        (
+            'unknown entity "product_translaton": no entity tool suggests a translation entity',
+            overriding(
+                W.AGGREGATE,
+                err("invalid_arguments", "x", "product_translation"),
+                lambda a: a.get("entity") == "product_translaton",
+            ),
+            'entity-aggregate: suggests "product_translation"',
+        ),
+        (
+            "unknown entity over 64 characters: no entity tool suggests anything",
+            overriding(
+                W.SCHEMA, err("invalid_arguments", "x", "product_manufacturer"), lambda a: a.get("entity") == W.TOO_LONG
+            ),
+            'entity-schema: suggests "product_manufacturer"',
+        ),
+        (
+            W.RATE_FIELD,
+            overriding(W.UPSERT, err("invalid_arguments", "x"), lambda a: '"rate"' in str(a.get("payload"))),
+            "invalid_arguments, expected unknown_field",
+        ),
     ],
 )
 def test_each_check_notices_its_regression(
@@ -168,6 +277,7 @@ def test_each_check_notices_its_regression(
     status, error = run(monkeypatch, answer)[label]
 
     assert status == "fail" and expected in error
+    assert match(label, error) is None, "a new cause reads as new"
 
 
 def test_a_lane_without_records_skips_what_needs_one(monkeypatch: pytest.MonkeyPatch) -> None:

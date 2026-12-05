@@ -49,7 +49,9 @@ def test_every_entry_names_a_check_the_suite_still_has() -> None:
     # The ranking rows build their labels from the query and the tool.
     generated = {row.label for row in search_ranking.ROWS}
     for entry in KNOWN_FAILURES:
-        assert entry.label in generated or f'"{entry.label}"' in sources, entry.label
+        # A label holding double quotes is spelled in single ones.
+        spelled = f'"{entry.label}"' in sources or f"'{entry.label}'" in sources
+        assert entry.label in generated or spelled, entry.label
 
 
 def test_every_entry_says_what_it_waits_for() -> None:

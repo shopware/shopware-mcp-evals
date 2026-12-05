@@ -12,6 +12,12 @@ writes. A dry run is enough for every check here, so nothing is written:
                   fails with `read_only_field` and the pointer to the field
   storedValues    entity-schema's includeStoredValues adds storedValues only on
                   request, and only values the field's allowedValues do not name
+  unknown entity  sync, upsert, delete, read, search, aggregate and schema answer
+                  an entity name the server does not know with
+                  `invalid_arguments` and the entity meant in
+                  `details.suggestion`: a short name, a plural, a mapping typo.
+                  Never a translation entity, and nothing for a name longer than
+                  any table name
 
 A server from before iteration 5 has no `mode` parameter on entity-upsert and no
 `includeStoredValues` on entity-schema. The server's own input schema says which,
@@ -20,6 +26,7 @@ so an older build is one skip per check naming the issue, not a failure.
 
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import lane
 from eval.result_schema import JsonObject, as_list, as_object
@@ -29,6 +36,11 @@ from mcp_result import ToolOutcome, read_result
 
 UPSERT = "shopware-entity-upsert"
 SCHEMA = "shopware-entity-schema"
+SYNC = "shopware-entity-sync"
+DELETE = "shopware-entity-delete"
+READ = "shopware-entity-read"
+SEARCH = "shopware-entity-search"
+AGGREGATE = "shopware-entity-aggregate"
 SYSTEM_TIME = "2020-01-01T00:00:00+00:00"
 PHANTOM = "0" * 31 + "2"
 PREDATES = (
@@ -43,6 +55,7 @@ CREATED_ON_UPDATE = "entity-upsert refuses createdAt on an update"
 CREATED_NESTED = "entity-upsert refuses createdAt on a nested record"
 UPDATED_AT = "entity-upsert refuses updatedAt"
 STORED_VALUES = "entity-schema adds storedValues only on request, and only unlisted ones"
+RATE_FIELD = 'entity-upsert suggests taxRate for field "rate" on tax'
 
 UPSERT_LABELS = (
     MODE_CREATE,
@@ -53,6 +66,88 @@ UPSERT_LABELS = (
     CREATED_NESTED,
     UPDATED_AT,
 )
+
+# Anything that does not end in this is no translation entity.
+TRANSLATION = "_translation"
+# MySQL caps a table name at 64 characters, so a longer name is no near miss.
+TOO_LONG = "product_manufacturer_" * 4
+
+
+@dataclass(frozen=True)
+class UnknownEntity:
+    """An entity name the server does not know, and what it should suggest.
+
+    `expected` is the entity, None for no suggestion at all, or TRANSLATION for
+    "anything but a translation entity".
+    """
+
+    name: str
+    expected: str | None
+    label: str
+
+
+UNKNOWN_ENTITIES: tuple[UnknownEntity, ...] = (
+    UnknownEntity(
+        "manufacturer",
+        "product_manufacturer",
+        'unknown entity "manufacturer": every entity tool suggests product_manufacturer',
+    ),
+    UnknownEntity("products", "product", 'unknown entity "products": every entity tool suggests product'),
+    UnknownEntity(
+        "product_categry",
+        "product_category",
+        'unknown entity "product_categry": every entity tool suggests product_category',
+    ),
+    UnknownEntity(
+        "product_translaton",
+        TRANSLATION,
+        'unknown entity "product_translaton": no entity tool suggests a translation entity',
+    ),
+    UnknownEntity(TOO_LONG, None, "unknown entity over 64 characters: no entity tool suggests anything"),
+    # Known failure: the typo rule picks tax_rule, a country-specific override.
+    UnknownEntity("tax_rate", "tax", 'unknown entity "tax_rate": every entity tool suggests tax'),
+)
+
+
+def unknown_entity_args(tool: str, entity: str) -> JsonObject:
+    """A call naming `entity`, dry run wherever the tool writes."""
+    match tool:
+        case "shopware-entity-sync":
+            operation = {"entity": entity, "action": "upsert", "payload": [{"name": "mcp-evals probe"}]}
+            return {"operations": json.dumps([operation]), "dryRun": True}
+        case "shopware-entity-upsert":
+            return {"entity": entity, "payload": json.dumps({"name": "mcp-evals probe"}), "dryRun": True}
+        case "shopware-entity-delete":
+            return {"entity": entity, "ids": json.dumps([PHANTOM]), "dryRun": True}
+        case "shopware-entity-read":
+            return {"entity": entity, "id": PHANTOM}
+        case "shopware-entity-aggregate":
+            return {"entity": entity, "aggregations": json.dumps([{"name": "total", "type": "count", "field": "id"}])}
+        case "shopware-entity-search":
+            return {"entity": entity, "limit": 1}
+        case _:
+            return {"entity": entity}
+
+
+ENTITY_TOOLS = (SYNC, UPSERT, DELETE, READ, SEARCH, AGGREGATE, SCHEMA)
+
+
+def suggested(outcome: ToolOutcome, code: str) -> tuple[str | None, str | None]:
+    """The suggestion a refusal with `code` carries, or what came back instead."""
+    if outcome.error is None:
+        return None, f"accepted, expected {code}: {outcome.text[:120]}"
+    if outcome.error.code != code:
+        return None, f"{outcome.error.code}, expected {code}: {outcome.error.message[:120]}"
+    value = outcome.error.details.get("suggestion")
+    return (None if value is None else str(value)), None
+
+
+def suggestion_problem(suggestion: str | None, expected: str | None) -> str | None:
+    said = "no suggestion" if suggestion is None else f'suggests "{suggestion}"'
+    if expected == TRANSLATION:
+        return said if suggestion is not None and suggestion.endswith(TRANSLATION) else None
+    return None if suggestion == expected else said
+
 
 # Categories carry two non-strict allowedValues fields (type, linkType) on any
 # install, so the shape check always has something to look at.
@@ -85,6 +180,7 @@ def verify_writes(rep: Reporter, endpoint: Endpoint) -> None:
     session, _ = mcp_init(endpoint=endpoint)
     _verify_upsert(rep, session, endpoint, params.get(UPSERT, set()))
     _verify_stored_values(rep, session, endpoint, params.get(SCHEMA, set()))
+    _verify_unknown_entities(rep, session, endpoint, params)
 
 
 def _verify_upsert(rep: Reporter, session: str, endpoint: Endpoint, upsert_params: set[str]) -> None:
@@ -187,3 +283,34 @@ def _verify_stored_values(rep: Reporter, session: str, endpoint: Endpoint, schem
         rep.check_fail(STORED_VALUES, f"storedValues repeat allowedValues: {listed}")
     else:
         rep.check_pass(STORED_VALUES)
+
+
+def _verify_unknown_entities(rep: Reporter, session: str, endpoint: Endpoint, params: dict[str, set[str]]) -> None:
+    if "mode" not in params.get(UPSERT, set()):
+        for case in UNKNOWN_ENTITIES:
+            rep.check_skip(case.label, PREDATES.format(tool=UPSERT, param="mode"))
+        rep.check_skip(RATE_FIELD, PREDATES.format(tool=UPSERT, param="mode"))
+        return
+    tools = [tool for tool in ENTITY_TOOLS if tool in params]
+    for case in UNKNOWN_ENTITIES:
+        if not tools:
+            rep.check_skip(case.label, "no entity tool on this server")
+            continue
+        problems: list[str] = []
+        for tool in tools:
+            outcome = read_result(mcp_call(session, tool, unknown_entity_args(tool, case.name), endpoint=endpoint))
+            suggestion, refused = suggested(outcome, "invalid_arguments")
+            if problem := refused or suggestion_problem(suggestion, case.expected):
+                problems.append(f"{tool.removeprefix('shopware-')}: {problem}")
+        if problems:
+            rep.check_fail(case.label, "; ".join(problems))
+        else:
+            rep.check_pass(case.label)
+
+    payload = json.dumps({"name": "Reduced", "rate": 7})
+    args: JsonObject = {"entity": "tax", "payload": payload, "dryRun": True}
+    suggestion, refused = suggested(read_result(mcp_call(session, UPSERT, args, endpoint=endpoint)), "unknown_field")
+    if problem := refused or suggestion_problem(suggestion, "taxRate"):
+        rep.check_fail(RATE_FIELD, problem)
+    else:
+        rep.check_pass(RATE_FIELD)
