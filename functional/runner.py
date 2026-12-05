@@ -62,6 +62,7 @@ from functional.principals import (
 )
 from functional.reporting import LANES, Reporter, workflow_command
 from functional.result_format import ADMIN_PROBES, STORE_PROBES, verify_result_format
+from functional.search_ranking import verify_search_ranking
 from functional.session_binding import verify_session_binding
 from functional.stateless import verify_stateless_era
 from functional.tool_annotations import verify_tool_annotations
@@ -1372,6 +1373,7 @@ def run_admin(rep: Reporter, endpoint: Endpoint, args: argparse.Namespace, sessi
     schema_session, _ = mcp_init(endpoint=endpoint)
     verify_tool_schemas(rep, schema_session, endpoint)
     verify_writes(rep, endpoint)
+    verify_search_ranking(rep, endpoint)
     verify_tool_annotations(rep, endpoint)
     verify_session_binding(rep, endpoint, provision=cast(bool, args.provision_principals))
     if compares_revisions(rep, endpoint):
