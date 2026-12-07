@@ -238,6 +238,49 @@ def test_context_prompt_reports_the_inventory_it_fetched(
     assert "shopware-context" in out
 
 
+def served(*names: str) -> tuple[str, PromptInventory]:
+    return "body", PromptInventory(names=list(names), chars={}, total_chars=4, sha256="abc", excluded=[])
+
+
+def test_an_unattributed_context_prompt_warns_locally(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A lane with an app installed for a manual test serves a prompt CI never sees."""
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setattr(E, "mcp_init", const(("sid", "instructions")))
+    monkeypatch.setattr(E, "mcp_fetch_context_prompts", const(served("shopware-context", "McpHelloWorld-usage-guide")))
+
+    prompt, _inventory = E.fetch_system_prompt(EP, enabled=True)
+
+    assert prompt == "body"
+    out = capsys.readouterr().out
+    assert "WARNING: context prompts no owner reaches: McpHelloWorld-usage-guide." in out
+    assert "shopware-context." not in out
+
+
+def test_an_unattributed_context_prompt_ends_a_ci_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(E, "mcp_init", const(("sid", "instructions")))
+    monkeypatch.setattr(E, "mcp_fetch_context_prompts", const(served("shopware-context", "swag-admin-usage")))
+
+    with pytest.raises(SystemExit, match="no owner reaches: swag-admin-usage"):
+        E.fetch_system_prompt(EP, enabled=True)
+
+
+def test_owned_context_prompts_pass_a_ci_run_silently(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """What the lane serves with only core, dev-tools and merchant-tools active."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(E, "mcp_init", const(("sid", "instructions")))
+    owned = served("shopware-context", "swag-dev-tools-context", "swag-dev-tools-suggest-tooling", "merchant-context")
+    monkeypatch.setattr(E, "mcp_fetch_context_prompts", const(owned))
+
+    E.fetch_system_prompt(EP, enabled=True)
+
+    assert "no owner reaches" not in capsys.readouterr().out
+
+
 def test_lmstudio_points_at_the_local_server(monkeypatch: pytest.MonkeyPatch) -> None:
     """Same adapter and turn function as openai/github — only the base URL and
     credential differ, which is the pattern the github provider already proved."""

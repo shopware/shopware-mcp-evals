@@ -112,7 +112,7 @@ from mcp_client import (
     mcp_tools_list_all,
 )
 from mcp_result import ToolOutcome, read_result
-from ownership import CORE, PROMPT_SETS, breakdown, owner_of
+from ownership import CORE, PROMPT_SETS, UNKNOWN, breakdown, owner_of
 from toolclass import classify, is_executable, prepare_call
 
 # The arms a full eval pass may run under. `discovery` is what a client sees on a
@@ -2045,7 +2045,37 @@ def fetch_system_prompt(
     print(f"Context prompt [{prompt_set}]: {chars} chars from {len(inventory['names'])}: {named}")
     if excluded := inventory.get("excluded"):
         print(f"  withheld ({len(excluded)}): {', '.join(excluded)}")
+    refuse_unattributed_prompts(inventory["names"])
     return prompt, inventory
+
+
+class UnattributedPrompts(SystemExit):
+    """A context prompt that no owner prefix reaches was sent, under CI."""
+
+
+def refuse_unattributed_prompts(names: list[str]) -> None:
+    """Warn about a context prompt no owner reaches; under CI, stop the run.
+
+    A local lane can serve prompts CI's never does: an app installed for a manual
+    test (`McpHelloWorld-usage-guide`) or an example plugin (`swag-admin-usage`).
+    `--context-prompts all` sends them, and a model follows them: one round-2 run
+    called `McpHelloWorld-ping` on a core fixture and lost four of them. Nothing
+    owns such a prompt, the same as a tool `tests/test_ownership.py` fails on, so
+    a run that sent one does not measure what CI measures. Locally that is a
+    warning, since the lane is what it is; under CI it ends the run before any
+    model is paid for.
+    """
+    unattributed = [name for name in names if owner_of(name) == UNKNOWN]
+    if not unattributed:
+        return
+    message = (
+        f"context prompts no owner reaches: {', '.join(unattributed)}. "
+        "This run does not measure what CI measures; deactivate what serves them, "
+        "or narrow --context-prompts."
+    )
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        raise UnattributedPrompts(f"ERROR: {message}")
+    print(f"WARNING: {message}")
 
 
 def probe_catalogue(endpoint: Endpoint) -> set[str]:
