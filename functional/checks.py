@@ -157,6 +157,19 @@ CORE_CHECKS: tuple[ToolCheck, ...] = (
             "aggregations": json.dumps([{"name": "total", "type": "count", "field": "id"}]),
         },
     ),
+    # The description advertises `histogram` with an `interval` since
+    # shopware/shopware#23522; the DAL has no `date-histogram` type.
+    ToolCheck(
+        "shopware-entity-aggregate",
+        "(orders per month, histogram)",
+        lambda c: {
+            "entity": "order",
+            "aggregations": json.dumps(
+                [{"name": "per_month", "type": "histogram", "field": "orderDate", "interval": "month"}]
+            ),
+        },
+        contains="buckets",
+    ),
     ToolCheck(
         "shopware-entity-upsert",
         "(dryRun)",

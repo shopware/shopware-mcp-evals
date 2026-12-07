@@ -402,6 +402,9 @@ class FakeServer:
             )
         if tool == "shopware-entity-sync":
             return call_resp({"success": True, "data": {"results": [{"entity": "tax", "operation": "insert"}]}})
+        if tool == "shopware-entity-aggregate" and "histogram" in str(args.get("aggregations")):
+            bucket: JsonObject = {"key": "2025-08-01 00:00:00", "count": 3}
+            return call_resp({"success": True, "data": {"aggregations": {"per_month": {"buckets": [bucket]}}}})
         if tool == "shopware-mcp-feedback":
             return call_resp({"success": True, "data": {"report": {"goal": "reach [email] about the report"}}})
         return call_resp({"success": True, "data": {}})
@@ -582,6 +585,9 @@ def test_run_admin_skips_when_no_seed_data(monkeypatch: pytest.MonkeyPatch) -> N
         assert endpoint is ADMIN
         if tool == "shopware-entity-search":
             return call_resp({"data": []})
+        if tool == "shopware-entity-aggregate" and "histogram" in str(_args.get("aggregations")):
+            # An empty shop answers a histogram with no buckets, not with no key.
+            return call_resp({"success": True, "data": {"aggregations": {"per_month": {"buckets": []}}}})
         if tool in ("shopware-entity-sync", "shopware-mcp-feedback"):
             # Neither needs a record to exist, so an empty shop still runs them.
             return fake.call(_session, tool, _args, endpoint)
