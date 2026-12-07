@@ -610,7 +610,7 @@
       "name": "shopware-media-upload"
     },
     {
-      "description": "Deprecated, use shopware-state-transition instead, which also moves transactions and deliveries and every other entity with a state machine. This tool will be removed. Change the state of an order, its transactions, and/or its deliveries in one call. Looks up the order by orderNumber or orderId. Provide at least one of orderAction, transactionAction, or deliveryAction. Common actions: cancel, process, complete, reopen, paid, refund, ship, retour. Always use dryRun=true (default) to preview available transitions before executing with dryRun=false. See shopware://state-machines resource for all valid states and transitions.",
+      "description": "Deprecated, use shopware-state-transition instead, which also moves transactions and deliveries and every other entity with a state machine. This tool will be removed. Change the state of an order, its transactions, and/or its deliveries in one call. Looks up the order by orderNumber or orderId. Provide at least one of orderAction, transactionAction, or deliveryAction. The transitions are applied one by one: a record that does not offer the action is skipped, and the call stops at the first transition that fails. Each is reported as applied, skipped, failed or notAttempted. Common actions: cancel, process, complete, reopen, paid, refund, ship, retour. Always use dryRun=true (default) to preview available transitions before executing with dryRun=false. See shopware://state-machines resource for all valid states and transitions.",
       "inputSchema": {
         "properties": {
           "deliveryAction": {
