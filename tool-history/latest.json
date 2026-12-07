@@ -287,7 +287,7 @@
       "name": "merchant-storefront-search"
     },
     {
-      "description": "The correct tool for count, sum, average, and other aggregate questions. Use this \u2014 not shopware-entity-search \u2014 for any 'how many', 'total value', or 'average' query. Note: entity-search's _meta.total is pagination metadata, not a reporting count. Supports: count, avg, sum, min, max, terms, date-histogram. Returns only aggregation results, no entity rows. Pass aggregation definitions as Admin API criteria JSON.",
+      "description": "The correct tool for count, sum, average, and other aggregate questions. Use this \u2014 not shopware-entity-search \u2014 for any 'how many', 'total value', or 'average' query. Note: entity-search's _meta.total is pagination metadata, not a reporting count. Supports: count, avg, sum, min, max, terms, histogram (date buckets, needs an \"interval\" like \"month\"). Returns only aggregation results, no entity rows. Pass aggregation definitions as Admin API criteria JSON.",
       "inputSchema": {
         "properties": {
           "aggregations": {
@@ -422,7 +422,7 @@
       "name": "shopware-entity-search"
     },
     {
-      "description": "Bulk write: run many upsert and delete operations, on one or several entities, in a single call, the same way as the Admin API sync endpoint. Use this, NOT shopware-entity-upsert or shopware-entity-delete, for imports and bulk changes (prices or stock of many products, many records at once), and when creates, updates and deletes on different entities belong to one change, e.g. replacing the categories of many products. For one or a few records of one entity, shopware-entity-upsert and shopware-entity-delete are simpler. Always use dryRun=true (default) first: it runs every operation in one transaction and rolls it back, reports for each record whether it would be inserted, updated or deleted, checks references between the operations of the batch, and changes nothing. A field an entity does not have, or one that cannot be written, fails the call with the operation, the record and the field. Then call again with dryRun=false. Many-to-many links are removed by a delete on the mapping entity, e.g. \"product_category\" with payload [{\"productId\":\"...\",\"categoryId\":\"...\"}].",
+      "description": "Bulk write: run many upsert and delete operations, on one or several entities, in a single call, the same way as the Admin API sync endpoint. Use this, NOT shopware-entity-upsert or shopware-entity-delete, for imports and bulk changes (many records at once), and when creates, updates and deletes on different entities belong to one change, e.g. replacing the categories of many products. For one or a few records of one entity, shopware-entity-upsert and shopware-entity-delete are simpler. Always use dryRun=true (default) first: it runs every operation in one transaction and rolls it back, reports for each record whether it would be inserted, updated or deleted, checks references between the operations of the batch, and changes nothing. A field an entity does not have, or one that cannot be written, fails the call with the operation, the record and the field. Then call again with dryRun=false. Many-to-many links are removed by a delete on the mapping entity, e.g. \"product_category\" with payload [{\"productId\":\"...\",\"categoryId\":\"...\"}].",
       "inputSchema": {
         "properties": {
           "dryRun": {
@@ -432,7 +432,11 @@
           },
           "indexingBehavior": {
             "default": "",
-            "description": "How the written data is indexed, like the \"indexing-behavior\" header of the sync endpoint. Leave empty to index right away. \"use-queue-indexing\" indexes in the background through the message queue, which makes large imports faster. \"disable-indexing\" is not supported. Applies to dry runs too.",
+            "description": "How the written data is indexed, like the \"indexing-behavior\" header of the sync endpoint. Leave empty to index right away. \"use-queue-indexing\" indexes in the background through the message queue, which makes large imports faster. A dry run indexes nothing.",
+            "enum": [
+              "",
+              "use-queue-indexing"
+            ],
             "type": "string"
           },
           "operations": {
@@ -453,7 +457,7 @@
       "name": "shopware-entity-sync"
     },
     {
-      "description": "Create or update Shopware entity data. Always use dryRun=true (default) first to validate, then set dryRun=false to persist. If you don't already know the required fields, shopware-entity-schema will tell you. Returns, in dryRun mode and on commit alike, each written record with its real operation: insert, update or delete. A dry run therefore shows whether a record would be created or updated. Pass mode='create' or mode='update' to fail instead of silently doing the other. A dry-run rolls back the write and sends no webhooks, messages or flows; a plugin that reacts to the write outside these paths, for example by calling an external system directly, can still do so. A field the entity does not have, or one that cannot be written, fails the whole call with its pointer; the error suggests the closest field name. Many-to-many links (e.g. product categories) can only be added here. To remove one, use shopware-entity-delete on the mapping entity; a \"remove\" flag inside \"categories\" would be written to the category itself.",
+      "description": "Create or update Shopware entity data, for example change the stock or description of a product. Always use dryRun=true (default) first to validate, then set dryRun=false to persist. If you don't already know the required fields, shopware-entity-schema will tell you. Returns, in dryRun mode and on commit alike, each written record with its real operation: insert, update or delete. A dry run therefore shows whether a record would be created or updated. Pass mode='create' or mode='update' to fail instead of silently doing the other. A dry-run rolls back the write and sends no webhooks, messages or flows; a plugin that reacts to the write outside these paths, for example by calling an external system directly, can still do so. A field the entity does not have, or one that cannot be written, fails the whole call with its pointer; the error suggests the closest field name. Many-to-many links (e.g. product categories) can only be added here. To remove one, use shopware-entity-delete on the mapping entity; a \"remove\" flag inside \"categories\" would be written to the category itself.",
       "inputSchema": {
         "properties": {
           "dryRun": {
@@ -639,7 +643,7 @@
       "name": "shopware-order-state"
     },
     {
-      "description": "Move records through their state machine in one call, for example cancel or complete an order, mark a transaction as paid, refund or capture a payment, ship a delivery, or move a return, a quote or a subscription on. Works for every entity that has a state machine, and a call can move several records, even of different entities. All transitions run in one database transaction: if one fails, none is applied. Always use dryRun=true (default) first: it changes nothing and returns the current state and the available transitions of each record. See the shopware://state-machines resource for all valid states and transitions.",
+      "description": "Move records through their state machine in one call, for example set an order to paid, cancelled or shipped, complete an order, mark a transaction as paid, refund or capture a payment, ship a delivery, or move a return, a quote or a subscription on. Works for every entity that has a state machine, and a call can move several records, even of different entities. All transitions are checked first, then applied one by one: the call stops at the first failure and reports each as applied, failed or notAttempted. Always use dryRun=true (default) first: it changes nothing and returns the current state and the available transitions of each record. See the shopware://state-machines resource for all valid states and transitions.",
       "inputSchema": {
         "properties": {
           "dryRun": {
@@ -648,7 +652,7 @@
             "type": "boolean"
           },
           "transitions": {
-            "description": "The transitions as a JSON string: one OBJECT, or an ARRAY of objects that are applied in the given order. Each object has \"entity\" (e.g. \"order\", \"order_transaction\", \"order_delivery\"), \"id\" (the record id), \"action\" (the transition, e.g. \"cancel\", \"paid\", \"refund\", \"ship\") and, only when the entity has more than one state field, \"stateField\" (the property name of the field). Example: [{\"entity\":\"order_transaction\",\"id\":\"...\",\"action\":\"paid\"},{\"entity\":\"order\",\"id\":\"...\",\"action\":\"process\"}]",
+            "description": "The transitions as a JSON string: one OBJECT, or an ARRAY of objects that are applied one by one in the given order. Each object has \"entity\" (e.g. \"order\", \"order_transaction\", \"order_delivery\"), \"id\" (the record id), \"action\" (the transition, e.g. \"cancel\", \"paid\", \"refund\", \"ship\") and, only when the entity has more than one state field, \"stateField\" (the property name of the field). Example: [{\"entity\":\"order_transaction\",\"id\":\"...\",\"action\":\"paid\"},{\"entity\":\"order\",\"id\":\"...\",\"action\":\"process\"}]",
             "type": "string"
           }
         },
@@ -993,7 +997,7 @@
       ]
     },
     {
-      "description": "Change the status of an order, its payment or its delivery, for example cancel, mark as paid, refund or ship. Reading orders is in the entity toolset.",
+      "description": "Deprecated, use the state toolset: it covers every state machine. Change the status of an order, its payment or its delivery, for example cancel, mark as paid, refund or ship. Reading orders is in the entity toolset.",
       "name": "order",
       "title": "Order tools",
       "tools": [
