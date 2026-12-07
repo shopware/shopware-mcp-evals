@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- One capability of each kind, all answered by functional/app_fixture.py. -->
+<!-- One capability of each kind, plus two tools that fail, all answered by functional/app_fixture.py. -->
 <mcp>
     <mcp-tools>
         <mcp-tool name="echo" url="{{BASE_URL}}/tool">
@@ -8,6 +8,14 @@
             <input-schema>
                 <property name="text" type="string" description="Text to echo back" required="true"/>
             </input-schema>
+        </mcp-tool>
+        <mcp-tool name="broken" url="{{BASE_URL}}/broken">
+            <label>Broken</label>
+            <description>Always fails with HTTP 500 and an HTML error page.</description>
+        </mcp-tool>
+        <mcp-tool name="silent" url="{{BASE_URL}}/silent">
+            <label>Silent</label>
+            <description>Always answers HTTP 200 with an empty body.</description>
         </mcp-tool>
     </mcp-tools>
     <mcp-prompts>
