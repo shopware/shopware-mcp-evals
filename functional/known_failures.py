@@ -65,19 +65,6 @@ KNOWN_FAILURES: tuple[KnownFailure, ...] = (
         ),
     ),
     KnownFailure(
-        # functional/search_ranking.py, the "count products" row.
-        label='tool-search "count products": ranks shopware-entity-aggregate in the top 3',
-        error="not in the top 3",
-        issue="shopware/shopware#22040",
-        url="https://github.com/shopware/shopware/issues/22040",
-        waiting_for="the next MCP iteration",
-        why=(
-            "Generic entity tools are not ranked for entity names; planned for the next iteration. "
-            "The bestseller report and entity-search take the slots, so a model asked to count never "
-            "sees entity-aggregate (docs/plans/mcp-iteration-5-gaps.md, open issue 3)."
-        ),
-    ),
-    KnownFailure(
         # functional/writes.py UNKNOWN_ENTITIES, the tax_rate case.
         label='unknown entity "tax_rate": every entity tool suggests tax',
         error='suggests "tax_rule"',

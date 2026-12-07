@@ -60,10 +60,9 @@ ROWS: tuple[Row, ...] = (
     Row("set order to paid", TRANSITION),
     Row("order paid", TRANSITION),
     Row("ship delivery", TRANSITION),
-    # At the edge: third behind two reports that say "cancelled orders".
+    # Second, behind a report that says "cancelled orders".
     Row("cancel the order", TRANSITION),
     Row("bulk import", SYNC, top=1),
-    # Known failure: generic entity tools are not ranked for entity names.
     Row("count products", AGGREGATE),
 )
 
