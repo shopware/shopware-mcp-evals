@@ -1,7 +1,7 @@
 """functional/search_corpus.py against a fake tool-search.
 
 The fake finds every corpus tool except for the queries in MISSES, as the trunk
-lane did on integration/mcp-iteration-5 (62b42cbef46).
+lane did on integration/mcp-iteration-5 (91ef841d1cd).
 """
 
 from collections.abc import Callable
@@ -58,8 +58,9 @@ def test_a_new_miss_fails_and_says_what_ranked_instead(monkeypatch: pytest.Monke
 
 
 def test_a_fixed_miss_must_leave_the_list(monkeypatch: pytest.MonkeyPatch) -> None:
-    fixed = "rename a category"
-    results = run(monkeypatch, lambda q: [C.UPSERT] if q == fixed else lane(q))
+    fixed = min(C.MISSES)
+    tool = next(q.tool for q in C.CORPUS if q.text == fixed)
+    results = run(monkeypatch, lambda q: [tool] if q == fixed else lane(q))
 
     assert results[C.NO_NEW_MISS] == ("pass", "")
     status, error = results[C.MISSES_CURRENT]

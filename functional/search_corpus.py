@@ -17,9 +17,8 @@ tool of the trunk lane. Do not reword a query to make it pass.
 A change that trades queries has to move them in and out of `MISSES`, so the
 trade shows in its diff.
 
-On integration/mcp-iteration-5 (62b42cbef46) the lane passes 49 of 63;
-trunk's scorer passes 49 of the same queries offline, with a different 14
-missing.
+On integration/mcp-iteration-5 (91ef841d1cd) the lane passes 58 of 63;
+trunk's scorer passes 49 of the same queries offline.
 """
 
 from dataclasses import dataclass
@@ -108,16 +107,7 @@ CORPUS: tuple[Query, ...] = (
 
 MISSES: frozenset[str] = frozenset(
     {
-        "find products with low stock",
-        "show the latest orders",
-        "find orders of a customer",
         "list manufacturers",
-        "get product by id",
-        "rename a category",
-        "deactivate a product",
-        "add a new customer",
-        "remove a customer",
-        "remove product from category",
         "import 100 products",
         "which fields does a product have",
         "what is the shop name setting",
