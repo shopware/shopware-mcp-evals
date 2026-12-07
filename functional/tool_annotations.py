@@ -46,7 +46,11 @@ ADMIN_EXPECTED: dict[str, JsonObject] = {
     "shopware-tool-search": READ_ONLY,
     "shopware-toolsets-list": READ_ONLY,
     "shopware-toolset-enable": SESSION_STATE,
+    # Sends and stores nothing; it returns a scrubbed report and a link to a GitHub issue form.
+    "shopware-mcp-feedback": {"readOnlyHint": True, "openWorldHint": True},
     "shopware-entity-upsert": _writes(destructive=True, idempotent=False),
+    "shopware-entity-sync": _writes(destructive=True, idempotent=False),
+    "shopware-state-transition": _writes(destructive=True, idempotent=False),
     # Fetches the file from a URL the caller names, which is the open world.
     "shopware-media-upload": _writes(destructive=True, idempotent=False, open_world=True),
     "shopware-entity-delete": _writes(destructive=True, idempotent=True),

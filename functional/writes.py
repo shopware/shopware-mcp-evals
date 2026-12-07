@@ -18,6 +18,10 @@ writes. A dry run is enough for every check here, so nothing is written:
                   `details.suggestion`: a short name, a plural, a mapping typo.
                   Never a translation entity, and nothing for a name longer than
                   any table name
+  transitions     a state-transition dry run checks a record's first transition
+                  and leaves its later ones to the commit (`actionValid: null`),
+                  and tells an available transition from an unavailable one
+                  without refusing the preview
 
 A server from before iteration 5 has no `mode` parameter on entity-upsert and no
 `includeStoredValues` on entity-schema. The server's own input schema says which,
@@ -41,6 +45,7 @@ DELETE = "shopware-entity-delete"
 READ = "shopware-entity-read"
 SEARCH = "shopware-entity-search"
 AGGREGATE = "shopware-entity-aggregate"
+TRANSITION = "shopware-state-transition"
 SYSTEM_TIME = "2020-01-01T00:00:00+00:00"
 PHANTOM = "0" * 31 + "2"
 PREDATES = (
@@ -56,6 +61,9 @@ CREATED_NESTED = "entity-upsert refuses createdAt on a nested record"
 UPDATED_AT = "entity-upsert refuses updatedAt"
 STORED_VALUES = "entity-schema adds storedValues only on request, and only unlisted ones"
 RATE_FIELD = 'entity-upsert suggests taxRate for field "rate" on tax'
+SAME_RECORD = "state-transition dry run leaves a record's later transitions to the commit (actionValid null)"
+MIXED = "state-transition dry run tells an available transition from an unavailable one"
+UNAVAILABLE = "mcp-evals-no-such-action"
 
 UPSERT_LABELS = (
     MODE_CREATE,
@@ -181,6 +189,7 @@ def verify_writes(rep: Reporter, endpoint: Endpoint) -> None:
     _verify_upsert(rep, session, endpoint, params.get(UPSERT, set()))
     _verify_stored_values(rep, session, endpoint, params.get(SCHEMA, set()))
     _verify_unknown_entities(rep, session, endpoint, params)
+    _verify_transitions(rep, session, endpoint, TRANSITION in params)
 
 
 def _verify_upsert(rep: Reporter, session: str, endpoint: Endpoint, upsert_params: set[str]) -> None:
@@ -314,3 +323,53 @@ def _verify_unknown_entities(rep: Reporter, session: str, endpoint: Endpoint, pa
         rep.check_fail(RATE_FIELD, problem)
     else:
         rep.check_pass(RATE_FIELD)
+
+
+def _previews(outcome: ToolOutcome) -> list[JsonObject]:
+    return [as_object(t) for t in as_list(as_object(outcome.data).get("transitions"))]
+
+
+def _verify_transitions(rep: Reporter, session: str, endpoint: Endpoint, listed: bool) -> None:
+    if not listed:
+        for label in (SAME_RECORD, MIXED):
+            rep.check_skip(label, f"no {TRANSITION} on this server: shopware/shopware#22035 is not on this build")
+        return
+    orders = lane.entity_ids(session, endpoint, "order", 2)
+    if len(orders) < 2:
+        for label in (SAME_RECORD, MIXED):
+            rep.check_skip(label, "fewer than two orders on this lane to preview transitions of")
+        return
+    order, other = orders[0], orders[1]
+
+    def preview(*items: tuple[str, str]) -> ToolOutcome:
+        transitions = [{"entity": "order", "id": record, "action": action} for record, action in items]
+        args: JsonObject = {"transitions": json.dumps(transitions), "dryRun": True}
+        return read_result(mcp_call(session, TRANSITION, args, endpoint=endpoint))
+
+    probe = preview((order, UNAVAILABLE))
+    available = [
+        str(as_object(t).get("actionName")) for p in _previews(probe) for t in as_list(p.get("availableTransitions"))
+    ]
+    if probe.failure or not available:
+        for label in (SAME_RECORD, MIXED):
+            rep.check_fail(label, f"no available transition of order {order}: {probe.failure or probe.text[:200]}")
+        return
+    action = available[0]
+
+    same = preview((order, action), (order, UNAVAILABLE))
+    valid = [p.get("actionValid") for p in _previews(same)]
+    if same.failure:
+        rep.check_fail(SAME_RECORD, f"refused: {same.failure[:200]}")
+    elif valid != [True, None]:
+        rep.check_fail(SAME_RECORD, f"actionValid {valid}, expected [True, None]: {same.text[:200]}")
+    else:
+        rep.check_pass(SAME_RECORD)
+
+    mixed = preview((order, action), (other, UNAVAILABLE))
+    valid = [p.get("actionValid") for p in _previews(mixed)]
+    if mixed.failure:
+        rep.check_fail(MIXED, f"refused: {mixed.failure[:200]}")
+    elif valid != [True, False]:
+        rep.check_fail(MIXED, f"actionValid {valid}, expected [True, False]: {mixed.text[:200]}")
+    else:
+        rep.check_pass(MIXED)

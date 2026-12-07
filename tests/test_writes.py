@@ -31,7 +31,7 @@ type Answer = Callable[[str, JsonObject], ToolOutcome]
 
 
 def ok(text: str, data: object = None) -> ToolOutcome:
-    return ToolOutcome(shape="legacy", texts=(text,), envelope={"success": True, "data": data})
+    return ToolOutcome(shape="legacy", texts=(text,), data=data, envelope={"success": True, "data": data})
 
 
 def err(code: str, message: str, suggestion: str | None = None) -> ToolOutcome:
@@ -39,7 +39,13 @@ def err(code: str, message: str, suggestion: str | None = None) -> ToolOutcome:
     return ToolOutcome(shape="legacy", error=ToolError(message=message, code=code, details=details))
 
 
-KNOWN_ENTITIES = {"product", "tax", "category"}
+KNOWN_ENTITIES = {"product", "tax", "category", "order"}
+ORDERS = ["o1", "o2"]
+# What an open order may do next on the lane.
+AVAILABLE = [
+    {"actionName": "cancel", "toStateName": "cancelled"},
+    {"actionName": "process", "toStateName": "in_progress"},
+]
 # What the lane suggests (c02503201c8); tax_rate is the known failure.
 SUGGESTIONS = {
     "manufacturer": "product_manufacturer",
@@ -49,15 +55,41 @@ SUGGESTIONS = {
 }
 
 
+def transitions_of(args: JsonObject) -> list[JsonObject]:
+    return cast(list[JsonObject], json.loads(str(args["transitions"])))
+
+
 def entity_of(tool: str, args: JsonObject) -> str:
+    if tool == W.TRANSITION:
+        return str(transitions_of(args)[0]["entity"])
     if tool == W.SYNC:
         operations = cast(list[JsonObject], json.loads(str(args["operations"])))
         return str(operations[0]["entity"])
     return str(args["entity"])
 
 
+def preview_transitions(args: JsonObject) -> ToolOutcome:
+    """A dry run checks the first transition of each record and leaves the later ones to the commit."""
+    previews: list[JsonObject] = []
+    seen: set[str] = set()
+    for index, item in enumerate(transitions_of(args)):
+        record = str(item["id"])
+        if record in seen:
+            previews.append({"index": index, "id": record, "action": item["action"], "actionValid": None})
+            continue
+        seen.add(record)
+        valid = item["action"] in [t["actionName"] for t in AVAILABLE]
+        previews.append(
+            {"index": index, "id": record, "from": "open", "action": item["action"], "actionValid": valid}
+            | {"availableTransitions": cast(list[object], AVAILABLE)}
+        )
+    return ok("{}", {"transitions": cast(list[object], previews)})
+
+
 def lane_answer(tool: str, args: JsonObject) -> ToolOutcome:
     """What the trunk lane answered, call by call."""
+    if tool == W.TRANSITION:
+        return preview_transitions(args)
     if (entity := entity_of(tool, args)) not in KNOWN_ENTITIES:
         return err("invalid_arguments", f'Entity "{entity}" not found.', SUGGESTIONS.get(entity))
     if tool == W.SCHEMA:
@@ -103,6 +135,7 @@ def run(
     default = {tool: {"entity"} for tool in W.ENTITY_TOOLS} | {
         W.UPSERT: {"entity", "payload", "dryRun", "mode"},
         W.SCHEMA: {"entity", "includeStoredValues"},
+        W.TRANSITION: {"transitions", "dryRun"},
     }
 
     def parameters(_endpoint: Endpoint) -> dict[str, set[str]]:
@@ -111,14 +144,18 @@ def run(
     def first_entity_id(_session: str, _endpoint: Endpoint, entity: str) -> str:
         return ids.get(entity, "")
 
+    def entity_ids(_session: str, _endpoint: Endpoint, entity: str, limit: int) -> list[str]:
+        return ORDERS[:limit] if entity == "order" and ids else []
+
     monkeypatch.setattr(W, "parameters", parameters)
     monkeypatch.setattr(W, "mcp_init", const(("s-1", "")))
     monkeypatch.setattr(W.lane, "first_entity_id", first_entity_id)
+    monkeypatch.setattr(W.lane, "entity_ids", entity_ids)
     monkeypatch.setattr(W, "mcp_call", call)
     monkeypatch.setattr(W, "read_result", read)
     rep = Reporter("x", color=False)
     W.verify_writes(rep, EP)
-    writes = (W.UPSERT, W.SYNC, W.DELETE)
+    writes = (W.UPSERT, W.SYNC, W.DELETE, W.TRANSITION)
     assert all(args.get("dryRun") is True for tool, args in calls if tool in writes), "a write left dryRun"
     return {r["label"]: (r["status"], str(r.get("error") or r.get("reason") or "")) for r in rep.records}
 
@@ -134,7 +171,7 @@ def test_everything_passes_on_the_lane_but_the_known_failures(monkeypatch: pytes
     assert {label for label, (status, _) in results.items() if status != "pass"} == KNOWN
     for label in KNOWN:
         assert match(label, results[label][1]) is not None, label
-    assert set(results) == {*W.UPSERT_LABELS, W.STORED_VALUES, *UNKNOWN_LABELS, W.RATE_FIELD}
+    assert set(results) == {*W.UPSERT_LABELS, W.STORED_VALUES, *UNKNOWN_LABELS, W.RATE_FIELD, W.SAME_RECORD, W.MIXED}
 
 
 def test_the_known_failures_name_these_checks() -> None:
@@ -269,6 +306,29 @@ def overriding(label_tool: str, outcome: ToolOutcome, when: Callable[[JsonObject
             overriding(W.UPSERT, err("invalid_arguments", "x"), lambda a: '"rate"' in str(a.get("payload"))),
             "invalid_arguments, expected unknown_field",
         ),
+        (
+            W.SAME_RECORD,
+            overriding(
+                W.TRANSITION,
+                ok("{}", {"transitions": [{"actionValid": True}, {"actionValid": False}]}),
+                lambda a: len({str(t["id"]) for t in transitions_of(a)}) == 1 and len(transitions_of(a)) == 2,
+            ),
+            "actionValid [True, False], expected [True, None]",
+        ),
+        (
+            W.MIXED,
+            overriding(
+                W.TRANSITION,
+                err("invalid_arguments", "transitions[1]: Transition is not available"),
+                lambda a: len({str(t["id"]) for t in transitions_of(a)}) == 2,
+            ),
+            "refused: transitions[1]",
+        ),
+        (
+            W.SAME_RECORD,
+            overriding(W.TRANSITION, ok("{}", {"transitions": []}), lambda a: len(transitions_of(a)) == 1),
+            "no available transition",
+        ),
     ],
 )
 def test_each_check_notices_its_regression(
@@ -284,4 +344,12 @@ def test_a_lane_without_records_skips_what_needs_one(monkeypatch: pytest.MonkeyP
     results = run(monkeypatch, ids={})
 
     skipped = {label for label, (status, _) in results.items() if status == "skipped"}
-    assert skipped == {W.MODE_CREATE, W.UNKNOWN_FIELD, W.CREATED_ON_UPDATE, W.CREATED_NESTED, W.UPDATED_AT}
+    assert skipped == {
+        W.MODE_CREATE,
+        W.UNKNOWN_FIELD,
+        W.CREATED_ON_UPDATE,
+        W.CREATED_NESTED,
+        W.UPDATED_AT,
+        W.SAME_RECORD,
+        W.MIXED,
+    }
