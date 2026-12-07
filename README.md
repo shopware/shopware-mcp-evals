@@ -849,6 +849,11 @@ reason unrelated to the prompt under test. The job summary reports what the
 prompts bought in points, and a per-area table across sets — which is where
 "does an irrelevant prompt hurt" shows up.
 
+A prompt that no owner prefix in `ownership.py` reaches, such as the
+`McpHelloWorld-usage-guide` of an app installed for a manual test, is one CI
+never sends. The runner warns when it sends one, and under CI it stops before
+any model is called. Deactivate what serves it, or narrow the set.
+
 ## Scope
 
 | Group | Tools |
