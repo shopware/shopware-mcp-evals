@@ -427,6 +427,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, fake: FakeServer) -> None:
     monkeypatch.setattr(R, "verify_tool_annotations", const(None))
     monkeypatch.setattr(R, "verify_writes", const(None))
     monkeypatch.setattr(R, "verify_search_ranking", const(None))
+    monkeypatch.setattr(R, "verify_search_corpus", const(None))
     monkeypatch.setattr(R, "verify_session_binding", const(None))
 
 
