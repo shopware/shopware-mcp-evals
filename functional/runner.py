@@ -51,6 +51,7 @@ from functional.customer import CustomerUnavailable, provision
 from functional.journeys import ORDER_GET, Persona, run_second_order, run_ucp_journey
 from functional.large_results import NO_STORE_OFFLOAD, verify_large_results
 from functional.oauth import verify_oauth_flow
+from functional.principal_scopes import verify_principal_scopes
 from functional.principals import (
     PROBE_ARGS,
     PROBE_TOOL,
@@ -1378,6 +1379,7 @@ def run_admin(rep: Reporter, endpoint: Endpoint, args: argparse.Namespace, sessi
     verify_search_corpus(rep, endpoint)
     verify_tool_annotations(rep, endpoint)
     verify_session_binding(rep, endpoint, provision=cast(bool, args.provision_principals))
+    verify_principal_scopes(rep, endpoint, provision=cast(bool, args.provision_principals))
     if compares_revisions(rep, endpoint):
         verify_result_format(rep, endpoint, ADMIN_PROBES)
         verify_large_results(rep, endpoint, provision=cast(bool, args.provision_principals))
