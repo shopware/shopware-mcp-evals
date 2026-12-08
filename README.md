@@ -300,15 +300,21 @@ journey passes on it. It is graded on `code` and `severity` (`not_found` /
 failure naming what it costs.
 
 **As a customer**, a real account is logged in through the Store API and its
-context token sent as `sw-context-token` — and, crucially, as `cart_id` on
-`checkout.create`. That second part is measured, not documented:
-`ShopwareCheckoutAdapter::createCheckout` uses `cartId ?? generate()` as its
-Shopware context token, so *the header alone does not reach the checkout*. With
-the header and no `cart_id`, every step still passes and the order lands on a
-freshly registered guest (verified in the database: `customer.guest = 1`), while
-`order-get` — the one operation that does read the header — looks in the real
-customer's orders and finds nothing. With `cart_id`, the order is the customer's
-own and reads back.
+context token sent as `sw-context-token`. Before agentic-commerce moved to SDK v1
+the token also went in as `cart_id` on `create_checkout`, which anchored the
+checkout to the customer's session and let the order read back. On SDK v1 (the
+`feature/sdk-v1` branch CI checks out) neither holds, measured on a lane: a cart
+and a checkout each get a context token the plugin generates, `cart_id` takes
+only a UCP cart id (the customer's token answers `Cart "<token>" was not found`),
+and `get_order` serves an order only to the platform that placed it, proven by a
+verified RFC 9421 request signature. The suite does not sign, so the customer is
+refused the read exactly like the guest, and both personas send identical
+requests. The customer half still proves a logged-in session breaks nothing,
+and it is where the second order is placed: on SDK v1 each `create_checkout`
+mints its own checkout, so a returning buyer orders again with nothing but line
+items (the `Completed checkout sessions cannot be updated` refusal of
+[agentic-commerce#163](https://github.com/shopware/agentic-commerce/issues/163)
+no longer occurs).
 
 One more measurement, because it decides how the run starts: **Shopware hands the
 same context token back on every login** for one customer, and against a plugin

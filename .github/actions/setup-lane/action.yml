@@ -303,17 +303,13 @@ runs:
       uses: actions/checkout@v7
       with:
         repository: shopware/agentic-commerce
-        # No pin: #154 (in-band tool errors + dryRun) and #155 (checkout-complete
-        # payment, schema-valid discount responses) are both merged to main, so
-        # the default branch is what we want. An empty ref means "the repo default
-        # branch", which also survives a rename.
-        #
-        # #155 is what should clear the two remaining functional-store failures —
-        # `checkout.complete.request ($.payment is required)` and
-        # `discount.apply.response ($ must match exactly one allowed schema)` —
-        # and with them the cascading `order-get` skip, since that only skipped
-        # for want of an order_id.
-        ref: ${{ github.event.inputs.agentic_commerce_ref }}
+        # `feature/sdk-v1` until it merges: the Store suite is written against
+        # that branch's tool shape (ucp-php-sdk 1.0.0-beta11, UCP 2026-08-25:
+        # `meta` plus a body object on every tool, get_product, no apply_discount,
+        # no dryRun on complete_checkout) and no longer speaks main's. Drop the
+        # fallback, and the SDK constraint's below, once sdk-v1 is merged; an
+        # empty ref then means the default branch again.
+        ref: ${{ github.event.inputs.agentic_commerce_ref || 'feature/sdk-v1' }}
         token: ${{ inputs.plugins_pat }}
         path: shopware/custom/plugins/SwagAgenticCommerce
         fetch-depth: 1
@@ -355,10 +351,11 @@ runs:
         # bundle's `^0.0.2` on core (ucp-php-sdk#110), the SDK 0.0.4 floor bump
         # (ucp-php-sdk#113), and here. Ranges do not have this failure mode.
         #
-        # The floor tracks the plugin's, which is now 0.0.5
-        # (agentic-commerce#167): a lower constraint here is unsatisfiable
-        # alongside it, so this value is not free to lag behind.
-        UCP_SDK_CONSTRAINT: ${{ github.event.inputs.ucp_sdk_ref || '>=0.0.5 <0.1.0' }}
+        # The default tracks the plugin's own requirement, and is not free to lag
+        # behind it: anything else is unsatisfiable alongside it. `feature/sdk-v1`
+        # (checked out above by default) pins exactly 1.0.0-beta11. Back to a
+        # range once sdk-v1 is merged and the plugin declares one.
+        UCP_SDK_CONSTRAINT: ${{ github.event.inputs.ucp_sdk_ref || '1.0.0-beta11' }}
         SESSION_STORE: ${{ inputs.session_store }}
         REDIS_URL: ${{ inputs.redis_url }}
         FEATURE_FLAGS: ${{ inputs.feature_flags }}
@@ -406,9 +403,12 @@ runs:
           # The SDK constraint is required explicitly alongside the plugin, so the
           # resolver has to satisfy it rather than settling for whatever the
           # plugin's own floor allows. This is also what `ucp_sdk_ref` now
-          # controls.
+          # controls. `core` is named too because a pre-release is only allowed
+          # where the root asks for it: shopware/shopware's composer.json sets no
+          # minimum-stability, and core reaches the lane through the bundle.
           if composer require shopware/agentic-commerce:@dev \
             "ucp-php-sdk/symfony-bundle:${UCP_SDK_CONSTRAINT}" \
+            "ucp-php-sdk/core:${UCP_SDK_CONSTRAINT}" \
             --no-interaction --no-scripts; then
             STORE_PLUGIN_OK=true
           else
@@ -1165,7 +1165,7 @@ runs:
         # Exposure subset the Administration owns and leaves signature policy,
         # allowlists and signing keys to the ucp:config:set call above.
         # A redeemable promotion, so the buyer journey's discount step runs instead
-        # of skipping. `apply_discount` needs a `promo_code` and
+        # of skipping. The discount step (update_cart) needs a `promo_code` and
         # nothing ever produced one: UCP_JOURNEY_PROMO_CODE was read by
         # functional/journeys.py and set by no step in this repo, so that step has
         # reported "precondition missing: promo_code" on every run since it was
@@ -1193,7 +1193,7 @@ runs:
           # Empty output, not a failure: the journey step skips with a named
           # precondition, which is the honest outcome and does not take the suite
           # down over a fixture prerequisite.
-          echo "::warning::Could not create the journey promotion (HTTP ${promo_status}), so apply_discount will skip on a missing promo_code.%0A$(head -c 400 /tmp/promo.json | tr '\n' ' ')"
+          echo "::warning::Could not create the journey promotion (HTTP ${promo_status}), so the discount step will skip on a missing promo_code.%0A$(head -c 400 /tmp/promo.json | tr '\n' ' ')"
           echo "promo_code=" >> "$GITHUB_OUTPUT"
         fi
 

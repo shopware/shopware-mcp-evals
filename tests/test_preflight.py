@@ -311,6 +311,13 @@ def test_first_product_name_tolerates_a_dict_of_elements() -> None:
     assert preflight._first_product_name(body) == "Boxed Set"
 
 
+def test_first_product_name_reads_a_variants_inherited_name() -> None:
+    """A variant's own `name` is null; the inherited one is only in `translated`."""
+    body = {"elements": [{"name": None, "translated": {"name": "Electric Guitar"}}]}
+
+    assert preflight._first_product_name(body) == "Electric Guitar"
+
+
 def test_first_product_name_is_empty_when_the_shape_is_unexpected() -> None:
     assert preflight._first_product_name({}) == ""
     assert preflight._first_product_name({"elements": [{"noName": 1}]}) == ""

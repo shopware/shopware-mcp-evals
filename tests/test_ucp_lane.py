@@ -37,8 +37,11 @@ class FakeUcp:
     def __call__(self, tool: str, arguments: JsonObject) -> JsonObject:
         self.calls.append((tool, arguments))
         if tool == "search_catalog":
+            assert "query" in as_object(arguments.get("catalog")), "SDK v1 takes the search as `catalog`"
             return ok({"products": [{"id": p} for p in self.products]})
-        line = as_object(as_list(as_object(arguments.get("payload")).get("line_items"))[0])
+        # The body is named after the resource since SDK v1; `payload` is gone.
+        body = as_object(arguments.get("cart" if tool == "create_cart" else "checkout"))
+        line = as_object(as_list(body.get("line_items"))[0])
         product = str(as_object(line.get("item")).get("id"))
         if product == UNPURCHASABLE:
             return REFUSED

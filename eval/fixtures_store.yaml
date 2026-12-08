@@ -23,7 +23,11 @@
 #
 # Grading executes the call, as on admin: read-only UCP tools run as they are,
 # mutating ones with the dryRun the plugin declares (ucp.py), and the result is
-# asserted.
+# asserted. complete_checkout is the exception: on SDK v1 it has no dryRun and
+# places a real order, so it is graded on selection (and arguments) alone and
+# never called. The `meta` argument every UCP tool requires is filled in by the
+# client (ucp.call_arguments), as a real MCP host would: the model cannot know
+# the agent's profile URL.
 #
 # So an id in a prompt is sent to the server, and must be real where the tool
 # would do anything but answer "not found" for it. `{product_id}` is a product a
@@ -75,16 +79,52 @@ fixtures:
     category: unambiguous
     prompt: "Get the current price and availability for product {product_id}."
     expected_tool: lookup_catalog
+    acceptable_tools: [get_product]
     expected_toolset: ucp
+    notes: >
+      One id, price and availability: get_product answers that too (one product
+      with its variants and their availability), so it counts. The fixtures that
+      separate the two are disambig_lookup_vs_search (several ids) and
+      disambig_product_vs_lookup (a chosen option).
 
   - id: disambig_lookup_vs_search
     category: disambiguation
     prompt: "Before I add it to my basket, confirm that product {product_id} is still in stock."
     expected_tool: lookup_catalog
+    acceptable_tools: [get_product]
     expected_toolset: ucp
     notes: >
       An ID is in hand → lookup. The "add to basket" framing is a distractor
-      toward cart-update; nothing is being added yet.
+      toward cart-update; nothing is being added yet. get_product reads the same
+      product's availability, so it counts as well.
+
+  - id: product_get
+    category: unambiguous
+    prompt: "Load product {product_id} with all of its variants and options."
+    expected_tool: get_product
+    expected_toolset: ucp
+    notes: One product, its variants and options → get_product (new in SDK v1).
+
+  - id: product_get_which_colours
+    category: unambiguous
+    prompt: "Which versions does item {product_id} come in, and which of those can I actually order right now?"
+    expected_tool: get_product
+    expected_toolset: ucp
+    notes: >
+      Paraphrase without "product", "variant" or "option": the versions of one
+      item and whether each is orderable is exactly get_product's answer.
+
+  - id: disambig_product_vs_lookup
+    category: disambiguation
+    prompt: "Show me product {product_id} with each of its selectable options and how picking one changes the price or availability — just that one product, not a list of matches."
+    expected_tool: get_product
+    expected_toolset: ucp
+    notes: >
+      One product and its option matrix → get_product. lookup_catalog loads
+      products by id without option availability, and search_catalog is a free
+      text query; "not a list of matches" is aimed at both. The option names
+      are left out on purpose: they differ per lane, and the prompt would
+      otherwise name one the product does not have.
 
   # -------------------------------------------------------------------------
   # Cart
@@ -177,27 +217,36 @@ fixtures:
     expected_toolset: ucp
     notes: Cart-stage abandon → cart-cancel, not checkout-cancel.
 
+  # Discount codes have no tool of their own since SDK v1 (UCP 2026-08-25): they
+  # are `discounts: {"codes": [...]}` on the cart, sent with update_cart. An
+  # unknown code is not an error (the cart answers with a discount_code_invalid
+  # warning), so the invented codes below grade the selection and the call shape,
+  # not whether a promotion exists.
+
   - id: discount_apply
     category: unambiguous
     prompt: "Apply the discount code SUMMER10 to cart {cart_id}."
-    expected_tool: apply_discount
+    expected_tool: update_cart
     expected_toolset: ucp
+    notes: The code goes on the cart as discounts.codes → update_cart.
 
   - id: discount_apply_voucher
     category: unambiguous
     prompt: "I have a voucher code WELCOME5 — use it on cart {cart_id}."
-    expected_tool: apply_discount
+    expected_tool: update_cart
     expected_toolset: ucp
     notes: '"Voucher" rather than "discount code" — vocabulary coverage.'
 
-  - id: disambig_discount_vs_cart_update
+  - id: disambig_discount_vs_checkout_update
     category: disambiguation
     prompt: "Redeem promotion code BLACKFRIDAY on cart {cart_id} before I check out."
-    expected_tool: apply_discount
+    expected_tool: update_cart
     expected_toolset: ucp
     notes: >
-      A promotion code has its own endpoint → discount-apply, not cart-update
-      (which is for line items) and not checkout-create.
+      The code is for the cart, and no checkout exists yet → update_cart, not
+      update_checkout (which takes codes too, but on a checkout session) and not
+      create_checkout. update_cart replaces the line items, so a model that
+      reads the cart first to resend them is behaving correctly.
 
   # -------------------------------------------------------------------------
   # Checkout
