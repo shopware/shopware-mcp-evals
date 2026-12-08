@@ -26,6 +26,7 @@ import requests
 
 import mcp_client as mc
 import toolclass
+import ucp_signing
 from eval.result_schema import JsonObject, McpResponse, as_list, as_object
 from mcp_result import read_result
 from ucp import AGENT_PROFILE_PATH, agent_header, platform_profile_gaps, profile_uri_for
@@ -118,8 +119,10 @@ DIAGNOSES = (
     (
         "missing signature headers",
         "signaturePolicy is 'strict' — its default — so every UCP call must carry RFC 9421 "
-        "HTTP message signatures, which this suite does not send. On a throwaway instance: "
-        "bin/console ucp:config:set --sales-channel=<id> --signature-policy=off",
+        "HTTP message signatures, and this one went out unsigned: there is no signing key "
+        "(publish the profile with `python -m ucp --public-dir ...`, which creates one), or "
+        "it is the journey's deliberately unsigned guest. The suite expects 'log' on a "
+        "throwaway instance: bin/console ucp:config:set --sales-channel=<id> --signature-policy=log",
     ),
     (
         "idempotency key is required",
@@ -313,6 +316,9 @@ def run(endpoint_name: str) -> int:
     search_tool, search_args = PROBES["store"]
     print(f"Preflight: {search_tool} on the store endpoint ({endpoint.url})", flush=True)
     print(f"  UCP-Agent: {agent_header(mc.SW_BASE_URL)}", flush=True)
+    key = ucp_signing.load_key()
+    signing = f"signed, keyid {ucp_signing.thumbprint(key)}" if key else f"UNSIGNED, no key at {ucp_signing.key_file()}"
+    print(f"  Requests: {signing}", flush=True)
     catalog = as_object(search_args.get("catalog"))
     query, note = discover_store_query(str(catalog.get("query", "test")))
     print(f"  probe query: {query!r} — {note}", flush=True)

@@ -12,6 +12,7 @@ from typing import cast
 
 import pytest
 
+import ucp_signing
 from eval.result_schema import JsonObject, McpResponse, as_list, as_object
 from functional import journeys
 from functional.reporting import Reporter
@@ -251,7 +252,8 @@ def _stub_transport(monkeypatch: pytest.MonkeyPatch, responses: dict[str, JsonOb
     seen: list[tuple[str, JsonObject]] = []
 
     def fake_call(_session: str, tool: str, args: JsonObject, endpoint: Endpoint | None = None) -> McpResponse:
-        assert endpoint is None or endpoint is STORE
+        # STORE itself, or the unsigned clone of it the guest shops on.
+        assert endpoint is None or endpoint is STORE or (endpoint.url == STORE.url and not endpoint.signs)
         seen.append((tool, args))
         # `line_items` on every default body, because a real cart or checkout
         # response is required to carry them with ids, and the journey reads those
@@ -353,22 +355,79 @@ def test_an_in_band_failure_is_a_failure_and_stops_its_dependants(monkeypatch: p
 CUSTOMER = journeys.Persona("customer")
 
 
-@pytest.mark.parametrize("persona", [journeys.GUEST, CUSTOMER], ids=["guest", "customer"])
-def test_both_personas_pass_by_being_refused_the_order_read(
-    monkeypatch: pytest.MonkeyPatch, persona: journeys.Persona
-) -> None:
+@pytest.fixture
+def signing_key() -> None:
+    """A key where the runners read it (conftest points that at the test's tmp_path)."""
+    _ = ucp_signing.ensure_key()
+
+
+def test_the_unsigned_guest_passes_by_being_refused_the_order_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """The order spec's MUST: a business authenticates order reads. On SDK v1 the
-    credential is the placing platform's verified signature, which this suite
-    does not send, so the refusal is the correct answer for the logged-in
-    customer too, and the journey grades it as one."""
+    credential is the placing platform's verified signature, which the guest
+    does not send, so the refusal is the correct answer and is graded as one."""
     _stub_transport(monkeypatch, dict(GUEST_OK))
     rep = _reporter()
 
-    journeys.run_ucp_journey(rep, "sid", STORE, allow_mutations=True, persona=persona)
+    journeys.run_ucp_journey(rep, "sid", STORE, allow_mutations=True)
 
     read = next(r for r in rep.records if r["tool"] == journeys.ORDER_GET)
     assert read["status"] == "pass"
     assert "not_found/unrecoverable" in read.get("preview", "")
+
+
+def test_the_guest_shops_unsigned_and_the_customer_signed(monkeypatch: pytest.MonkeyPatch) -> None:
+    endpoints: list[Endpoint] = []
+
+    def record(_session: str, _tool: str, _args: JsonObject, endpoint: Endpoint) -> McpResponse:
+        endpoints.append(endpoint)
+        return {}
+
+    monkeypatch.setattr(journeys, "mcp_call", record)
+
+    journeys.run_ucp_journey(_reporter(), "sid", STORE, allow_mutations=True)
+    assert endpoints and not any(e.signs for e in endpoints)
+    endpoints.clear()
+    journeys.run_ucp_journey(_reporter(), "sid", STORE, allow_mutations=True, persona=CUSTOMER)
+    assert endpoints and all(e is STORE for e in endpoints)
+
+
+@pytest.mark.usefixtures("signing_key")
+def test_the_signed_customer_must_read_its_order_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The other half: signed by the platform that placed the order, the read has to
+    work. Nothing else in the suite proves get_order ever returns an order."""
+    _stub_transport(monkeypatch, {"search_catalog": SEARCH_OK})
+    rep = _reporter()
+
+    journeys.run_ucp_journey(rep, "sid", STORE, allow_mutations=True, persona=CUSTOMER)
+
+    read = next(r for r in rep.records if r["tool"] == journeys.ORDER_GET)
+    assert read["status"] == "pass"
+    assert all(step.refusal is None for step in journeys.journey_for(CUSTOMER))
+
+
+@pytest.mark.usefixtures("signing_key")
+def test_a_refused_signed_read_is_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What the read answered before the suite signed: a signing agent refused its
+    own order is a broken signature or a broken server, not a correct refusal."""
+    _stub_transport(monkeypatch, dict(GUEST_OK))
+    rep = _reporter()
+
+    journeys.run_ucp_journey(rep, "sid", STORE, allow_mutations=True, persona=CUSTOMER)
+
+    read = next(r for r in rep.records if r["tool"] == journeys.ORDER_GET)
+    assert read["status"] == "fail"
+    assert "was not found" in read.get("error", "")
+
+
+def test_without_a_key_the_customer_read_skips_naming_the_fix(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _stub_transport(monkeypatch, {"search_catalog": SEARCH_OK})
+    rep = _reporter()
+
+    journeys.run_ucp_journey(rep, "sid", STORE, allow_mutations=True, persona=CUSTOMER)
+
+    assert journeys.ORDER_GET not in {tool for tool, _ in seen}
+    read = next(r for r in rep.records if r["tool"] == journeys.ORDER_GET)
+    assert read["status"] == "skipped" and "python -m ucp" in read.get("reason", "")
 
 
 def test_a_severity_beside_the_code_still_counts() -> None:
@@ -439,9 +498,11 @@ def test_no_persona_sends_a_cart_id(monkeypatch: pytest.MonkeyPatch, persona: jo
     assert "cart_id" not in as_object(create["checkout"])
 
 
+@pytest.mark.usefixtures("signing_key")
 def test_both_personas_send_the_same_requests(monkeypatch: pytest.MonkeyPatch) -> None:
     """Otherwise a difference in outcome is attributable to the suite rather than
-    to the server, which is the one thing the comparison is for."""
+    to the server, which is the one thing the comparison is for. Only the
+    signature differs, and that is added on the way out."""
     guest_seen = _stub_transport(monkeypatch, dict(GUEST_OK))
     journeys.run_ucp_journey(_reporter(), "sid", STORE, allow_mutations=True)
     guest = [(tool, args) for tool, args in guest_seen]

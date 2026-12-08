@@ -1065,8 +1065,9 @@ runs:
         # one was found the hard way, and each one fails the whole suite:
         #
         #   signaturePolicy   defaults to 'strict' -> every call must carry
-        #                     RFC 9421 HTTP message signatures, which this
-        #                     suite does not send.
+        #                     RFC 9421 HTTP message signatures. The suite signs
+        #                     (ucp_signing.py), but its guest deliberately does
+        #                     not, so the lane runs 'log' (see below).
         #   agentAllowlist    may this profile host act as an agent here.
         #   platformAllowlist may the profile be hosted there.
         #   dev mode + http   set as SWAG_AGENTIC_COMMERCE_UCP_PROFILE_FETCHING_
@@ -1080,17 +1081,20 @@ runs:
         # a property to depend on, and when it broke it presented as a generic
         # "Error while executing tool" with nothing in the log.
         #
-        # Same trade as disabling the MCP rate limiter above: these fixtures
-        # measure tool selection, not transport security, and the instance dies
-        # with the job. Stated plainly so it is not mistaken for coverage — CI
-        # does not exercise UCP signing or host allowlisting, so a regression
-        # in either has to be caught by the plugin's own tests.
+        # signaturePolicy 'log', not 'off' and not 'strict'. Under 'off' the SDK
+        # skips verification altogether, so no request counts as signed and the
+        # signed customer's order read-back is refused like the guest's. Under
+        # 'strict' every unsigned request is refused, which is the guest's whole
+        # journey. 'log' verifies every signature that is sent, records a
+        # verified one for the order read (ShopwareOrderProvider::isSignedBy),
+        # and lets an unsigned request through. Host allowlisting is still not
+        # exercised here; the plugin's own tests have to catch that.
         UCP_HOST=$(printf '%s' "${APP_URL}" | python3 -c 'import sys,urllib.parse; print(urllib.parse.urlparse(sys.stdin.read().strip()).hostname or "")')
         echo "UCP host for profile, agent and platform allowlists: ${UCP_HOST}"
 
         cd shopware
         bin/console ucp:config:set --sales-channel="${SC_ID}" --no-interaction \
-          --signature-policy=off \
+          --signature-policy=log \
           --agent-allowlist="${UCP_HOST}" \
           --platform-allowlist="${UCP_HOST}"
 
@@ -1442,6 +1446,12 @@ runs:
     # `schema`, and the shop's business profile omits it on purpose — so every
     # Store call answered 422 profile_malformed. The version is read from the
     # shop's own profile, so this follows whichever plugin branch the lane runs.
+    #
+    # It also creates the agent's signing key, at the default
+    # ucp_signing.DEFAULT_KEY_FILE in the workspace (gitignored), and publishes
+    # its public half in `keys`. Every later step of this job reads the key from
+    # there; a job that builds its own lane publishes its own key, so nothing has
+    # to cross a job boundary.
     - name: Publish the eval agent's UCP profile
       shell: bash
       if: ${{ !cancelled() && inputs.run_store == 'true' && env.STORE_PLUGIN_OK == 'true' }}
@@ -1455,6 +1465,9 @@ runs:
         fi
         if ! curl -fsS -o /dev/null "${APP_URL}/mcp-evals-ucp-agent.json"; then
           echo "::warning::The eval agent's UCP profile is written but not served at ${APP_URL}/mcp-evals-ucp-agent.json."
+        fi
+        if [ ! -f "$GITHUB_WORKSPACE/.ucp-agent-key.pem" ]; then
+          echo "::warning::No UCP signing key at \$GITHUB_WORKSPACE/.ucp-agent-key.pem; the signed customer's order read-back will skip."
         fi
 
     # The Store catalogue has never been snapshotted, so everything that

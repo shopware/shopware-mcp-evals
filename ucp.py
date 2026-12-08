@@ -5,7 +5,7 @@ UCP is an optional plugin — `shopware/agentic-commerce`, checked out only when
 the Store suite runs — and it may not be here forever. Keeping its specifics
 scattered through mcp_client, toolclass and the runner would make removing it an
 archaeology exercise, so it lives here instead. To drop UCP entirely: delete
-this module, the `ucp.*` imports in `toolclass.py` and `mcp_client.py`, the UCP
+this module and `ucp_signing.py`, the `ucp.*` imports in `toolclass.py` and `mcp_client.py`, the UCP
 fixtures in `eval/fixtures_store.yaml`, and the `UCP_TOOLS` entry in
 `ownership.py`. Nothing else knows about it.
 
@@ -36,10 +36,11 @@ import os
 import re
 import sys
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import cast
 
+import ucp_signing
 from eval.result_schema import JsonObject, as_list, as_object
 
 # There is no prefix to match on any more. agentic-commerce 1.3.0 (UCP
@@ -158,13 +159,14 @@ OFFLINE_PAYMENT_HANDLERS: tuple[str, ...] = (
 )
 
 
-def platform_profile(version: str) -> JsonObject:
+def platform_profile(version: str, keys: list[JsonObject] | None = None) -> JsonObject:
     """The eval agent's UCP platform profile at protocol `version`.
 
     Valid against `profile.json#/$defs/platform_schema`: every capability and
-    payment handler carries `version`, `spec` and `schema`. No `keys`, because
-    no lane verifies signatures (`--signature-policy=off`), and `services` is
-    empty, which the platform schema allows.
+    payment handler carries `version`, `spec` and `schema`, and `services` is
+    empty, which the platform schema allows. `keys` are the public JWKs the
+    server verifies the suite's request signatures against (ucp_signing); the
+    member is left out when there are none.
     """
     capabilities: JsonObject = {}
     for name, document, extends in SHOPPING_CAPABILITIES:
@@ -187,7 +189,12 @@ def platform_profile(version: str) -> JsonObject:
         ]
         for handler in OFFLINE_PAYMENT_HANDLERS
     }
-    return {"ucp": {"version": version, "services": {}, "capabilities": capabilities, "payment_handlers": handlers}}
+    profile: JsonObject = {
+        "ucp": {"version": version, "services": {}, "capabilities": capabilities, "payment_handlers": handlers}
+    }
+    if keys:
+        profile["keys"] = list(keys)
+    return profile
 
 
 def platform_profile_gaps(document: object) -> list[str]:
@@ -226,16 +233,55 @@ def shop_protocol_version(base_url: str) -> str:
     return version
 
 
-def publish_profile(public_dir: Path, version: str) -> Path:
+def publish_profile(public_dir: Path, version: str, keys: list[JsonObject] | None = None) -> Path:
     """Write the platform profile into the shop's document root, and return the file."""
     target = public_dir / AGENT_PROFILE_FILE
-    target.write_text(json.dumps(platform_profile(version), indent=2) + "\n")
+    target.write_text(json.dumps(platform_profile(version, keys), indent=2) + "\n")
     return target
 
 
+# The query member that names the signing key on the profile URI.
+KEY_QUERY = "kid"
+
+
 def profile_uri_for(base_url: str, profile_uri: str | None = None) -> str:
-    """The profile URI the server is asked to fetch: explicit, `UCP_PROFILE_URI`, or the published file."""
-    return profile_uri or os.environ.get("UCP_PROFILE_URI") or f"{base_url.rstrip('/')}{AGENT_PROFILE_PATH}"
+    """The profile URI the server is asked to fetch: explicit, `UCP_PROFILE_URI`, or the published file.
+
+    With a signing key, the URI also carries `?kid=<thumbprint>`. The server caches
+    a fetched profile by URI (`ucp_platform_profile_cache`, for the ceiling of 600 s
+    when, like a static file, it sends no Cache-Control), so a key regenerated
+    under an unchanged URI would be verified against the cached old one, and every
+    signature would read as invalid until the entry expired. A URI that names the
+    key is a cache entry of its own the moment the key changes. The file server
+    ignores the query, so the document is the same one.
+
+    The URI is also who the platform is: the order remembers `sha256(URI)` and only
+    serves a read signed under that URI. So a new key is a new platform, and orders
+    placed under the old one stop reading back; `python -m ucp` reuses the key
+    rather than replacing it for that reason.
+    """
+    base = profile_uri or os.environ.get("UCP_PROFILE_URI") or f"{base_url.rstrip('/')}{AGENT_PROFILE_PATH}"
+    key = ucp_signing.load_key()
+    if key is None:
+        return base
+    return f"{base}{'&' if '?' in base else '?'}{KEY_QUERY}={ucp_signing.thumbprint(key)}"
+
+
+def signed_headers(method: str, url: str, headers: Mapping[str, str], body: bytes | None) -> dict[str, str] | None:
+    """`headers` with an RFC 9421 signature, or None when this request is not signed.
+
+    Signed: every request that carries a `UCP-Agent` header, when there is a key.
+    That is every Store request, not only the order read, because the signature is
+    what proves the agent is the platform its profile names. Unsigned without a
+    key, which the shop accepts under signaturePolicy `off` or `log`. See
+    ucp_signing for what the verifier requires.
+    """
+    if not any(name.lower() == "ucp-agent" for name in headers):
+        return None
+    key = ucp_signing.load_key()
+    if key is None:
+        return None
+    return ucp_signing.sign(key, method, url, headers, body)
 
 
 def is_ucp_tool(name: str) -> bool:
@@ -405,7 +451,10 @@ def main(argv: list[str] | None = None) -> int:
     """Write the eval agent's platform profile into a shop's `public/` directory.
 
     The version comes from the shop's own `/.well-known/ucp` unless `--version`
-    names one, so the profile follows whichever plugin branch the lane runs.
+    names one, so the profile follows whichever plugin branch the lane runs. The
+    signing key is read from `UCP_SIGNING_KEY_FILE` (or `--signing-key`), created
+    there if absent and reused otherwise, and its public half is published in
+    `keys`. `--unsigned` publishes no key and leaves the key file alone.
     """
     parser = argparse.ArgumentParser(
         prog="python -m ucp", description=main.__doc__.splitlines()[0] if main.__doc__ else None
@@ -413,6 +462,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--public-dir", type=Path, required=True, help="the shop's document root, e.g. shopware/public")
     parser.add_argument("--shop-url", help="where to read the shop's UCP version (default: SW_BASE_URL)")
     parser.add_argument("--version", help="UCP protocol version to publish at, instead of reading the shop's")
+    parser.add_argument(
+        "--signing-key",
+        type=Path,
+        help=f"private key file (default: ${ucp_signing.KEY_FILE_ENV} or {ucp_signing.DEFAULT_KEY_FILE.name})",
+    )
+    parser.add_argument("--unsigned", action="store_true", help="publish no signing key")
     args = parser.parse_args(argv)
 
     version = cast(str | None, args.version)
@@ -421,7 +476,13 @@ def main(argv: list[str] | None = None) -> int:
         if not shop_url:
             parser.error("--shop-url or SW_BASE_URL is required to read the shop's UCP version")
         version = shop_protocol_version(shop_url)
-    target = publish_profile(cast(Path, args.public_dir), version)
+    keys: list[JsonObject] = []
+    if not cast(bool, args.unsigned):
+        key_path = cast(Path | None, args.signing_key) or ucp_signing.key_file()
+        key, created = ucp_signing.ensure_key(key_path)
+        keys.append(ucp_signing.public_jwk(key))
+        print(f"{'Created' if created else 'Reused'} the signing key {key_path} (kid {ucp_signing.thumbprint(key)})")
+    target = publish_profile(cast(Path, args.public_dir), version, keys)
     print(f"Wrote the UCP agent profile (version {version}) to {target}")
     return 0
 

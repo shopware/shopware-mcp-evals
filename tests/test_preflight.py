@@ -111,7 +111,8 @@ def test_strict_signing_names_the_default_that_causes_it() -> None:
     or it reads as a broken tool."""
     advice = preflight.diagnose("signature: Missing signature headers.")
 
-    assert "--signature-policy=off" in advice
+    assert "--signature-policy=log" in advice
+    assert "python -m ucp" in advice, "and how to get a key that signs"
     assert "default" in advice.lower()
 
 

@@ -12,6 +12,7 @@ from typing import cast
 import pytest
 
 import ucp
+import ucp_signing
 from eval.result_schema import as_list, as_object
 from tests.stubs import const
 
@@ -115,8 +116,31 @@ def test_the_cli_writes_the_profile_where_the_shop_serves_it(
     assert ucp.main(["--public-dir", str(tmp_path), "--version", "2026-08-25"]) == 0
 
     written = cast(object, json.loads((tmp_path / ucp.AGENT_PROFILE_FILE).read_text()))
-    assert written == ucp.platform_profile("2026-08-25")
-    assert "version 2026-08-25" in capsys.readouterr().out
+    key = ucp_signing.load_key()
+    assert key is not None, "publishing creates the signing key where the runners read it"
+    assert written == ucp.platform_profile("2026-08-25", [ucp_signing.public_jwk(key)])
+    out = capsys.readouterr().out
+    assert "version 2026-08-25" in out and "Created the signing key" in out
+
+
+def test_a_second_publish_reuses_the_key(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A new key is a new platform URI (?kid=), and orders placed under the old
+    one would stop reading back, so publishing never replaces a key."""
+    assert ucp.main(["--public-dir", str(tmp_path), "--version", "2026-08-25"]) == 0
+    first = ucp_signing.load_key()
+    assert ucp.main(["--public-dir", str(tmp_path), "--version", "2026-08-25"]) == 0
+    second = ucp_signing.load_key()
+
+    assert first is not None and second is not None
+    assert ucp_signing.thumbprint(first) == ucp_signing.thumbprint(second)
+    assert "Reused the signing key" in capsys.readouterr().out
+
+
+def test_unsigned_publishes_no_keys_and_creates_none(tmp_path: Path) -> None:
+    assert ucp.main(["--public-dir", str(tmp_path), "--version", "2026-08-25", "--unsigned"]) == 0
+
+    assert "keys" not in json.loads((tmp_path / ucp.AGENT_PROFILE_FILE).read_text())
+    assert ucp_signing.load_key() is None
 
 
 def test_the_cli_reads_the_version_from_sw_base_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
