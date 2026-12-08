@@ -60,6 +60,7 @@
     "ownership.py",
     "toolclass.py",
     "ucp.py",
+    "ucp_signing.py",
     "toollint.py",
     "tests",
     "scripts"

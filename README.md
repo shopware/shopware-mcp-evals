@@ -300,21 +300,27 @@ journey passes on it. It is graded on `code` and `severity` (`not_found` /
 failure naming what it costs.
 
 **As a customer**, a real account is logged in through the Store API and its
-context token sent as `sw-context-token`. Before agentic-commerce moved to SDK v1
-the token also went in as `cart_id` on `create_checkout`, which anchored the
-checkout to the customer's session and let the order read back. On SDK v1 (the
-`feature/sdk-v1` branch CI checks out) neither holds, measured on a lane: a cart
-and a checkout each get a context token the plugin generates, `cart_id` takes
-only a UCP cart id (the customer's token answers `Cart "<token>" was not found`),
-and `get_order` serves an order only to the platform that placed it, proven by a
-verified RFC 9421 request signature. The suite does not sign, so the customer is
-refused the read exactly like the guest, and both personas send identical
-requests. The customer half still proves a logged-in session breaks nothing,
-and it is where the second order is placed: on SDK v1 each `create_checkout`
-mints its own checkout, so a returning buyer orders again with nothing but line
-items (the `Completed checkout sessions cannot be updated` refusal of
-[agentic-commerce#163](https://github.com/shopware/agentic-commerce/issues/163)
+context token sent as `sw-context-token`, and every request is **signed** (RFC
+9421, Ed25519, `ucp_signing.py`) with the key the agent's profile publishes in
+`keys`. On SDK v1 (the `feature/sdk-v1` branch CI checks out) the signature is
+what reads the order back, not the login, measured on a lane: the order
+remembers `sha256(profile URI)` at completion, and `get_order` serves it only to
+a request whose signature verifies against a key in the profile at that URI
+(`ShopwareOrderProvider::isSignedBy`). The guest shops unsigned, so it is
+refused the same order; the customer, whose platform placed it, reads it back.
+Both send identical requests apart from the signature. `cart_id` no longer
+carries the customer's token (it answers `Cart "<token>" was not found`), and
+each `create_checkout` mints its own checkout, so a returning buyer orders again
+with nothing but line items (the `Completed checkout sessions cannot be updated`
+refusal of [agentic-commerce#163](https://github.com/shopware/agentic-commerce/issues/163)
 no longer occurs).
+
+`python -m ucp --public-dir ...` creates the key (`UCP_SIGNING_KEY_FILE`,
+default `.ucp-agent-key.pem`, gitignored) or reuses it, and the profile URI
+carries `?kid=<thumbprint>`: the server caches a fetched profile by URI for up
+to 600 s, so a new key under an unchanged URI would verify against the cached
+old one. The lane has to run signaturePolicy `log`: `off` skips verification,
+so nothing reads back, and `strict` refuses the unsigned guest outright.
 
 One more measurement, because it decides how the run starts: **Shopware hands the
 same context token back on every login** for one customer, and against a plugin

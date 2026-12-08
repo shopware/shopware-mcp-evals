@@ -19,11 +19,12 @@ place the suite writes real state, and it must be impossible to point at a
 developer's own shop by accident.
 
 The flow runs twice, as a guest and as a logged-in customer (see Persona). Both
-send byte-identical payloads, so where the two outcomes differ, the difference
-is the server's and not the suite's. Both are refused the order read: on SDK v1
-only a signed request from the platform that placed the order reads it, and
-asserting that refusal is worth more than asserting a read, because it is the
-half the specification has a MUST about (see ORDER_READ_REFUSAL).
+send byte-identical payloads, and only the customer signs them, so where the two
+outcomes differ, the difference is the signature. That is the order read: on SDK
+v1 only a signed request from the platform that placed the order reads it, so the
+customer reads its order back and the guest is refused, and asserting that
+refusal is worth more than asserting the read, because it is the half the
+specification has a MUST about (see ORDER_READ_REFUSAL).
 
 What each step buys us:
 
@@ -57,8 +58,9 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
+import ucp_signing
 from eval.result_schema import JsonObject, as_list, as_object
 from functional.reporting import Reporter
 from mcp_client import Endpoint, mcp_call
@@ -148,48 +150,58 @@ class Refusal:
 
 @dataclass(frozen=True)
 class Persona:
-    """Who the journey is shopping as: a guest, or a customer logged in to the
-    Store API, whose context token the endpoint sends as `sw-context-token`.
+    """Who the journey is shopping as, and whether that agent signs its requests.
 
-    Both send byte-identical requests, and since agentic-commerce on SDK v1 the
-    login reaches neither the checkout nor the order, measured on a lane:
+      * **guest**: an agent that sends no request signature. It can shop and
+        place an order like any other, and is refused the order read (see
+        ORDER_READ_REFUSAL).
+      * **customer**: logged in to the Store API (its context token goes out as
+        `sw-context-token`) and signing every request with the key its platform
+        profile publishes (ucp_signing). It reads its order back.
+
+    What decides the order read is the signature, not the login. Since
+    agentic-commerce moved to SDK v1, measured on a lane:
 
       * a cart and a checkout are each a Shopware cart under a context token the
         plugin generates, and `cart_id` on create_checkout takes only a UCP cart
         id it handed out. The customer's token there, which used to anchor the
         checkout to their session, answers `Cart "<token>" was not found`.
-      * an order is served only to the platform that placed it, proven by a
-        verified request signature (ShopwareOrderProvider), never by the
-        Shopware session. See ORDER_READ_REFUSAL.
+      * an order is served only to the platform that placed it: the order
+        remembers `sha256(profile URI)` at completion, and ShopwareOrderProvider
+        serves it only to a request whose signature verifies against a key in the
+        profile at that URI. The Shopware session plays no part.
 
-    The customer half still runs: it proves a logged-in session breaks nothing,
-    and it is where the second order is placed (run_second_order).
+    Apart from the signature, both send byte-identical requests.
     """
 
     name: str
+    signs: bool = True
 
 
-GUEST = Persona("guest")
+GUEST = Persona("guest", signs=False)
 
-# What an order read must be refused with, for both personas, and why a refusal
+# What the unsigned guest's order read must be refused with, and why a refusal
 # is the correct answer rather than a gap:
 #
 #   the order specification requires one — "the business MUST authenticate
 #   requests to order data before returning a response" — and lets platform
 #   credentials reach only the orders that platform originated. On SDK v1 the
 #   plugin takes a verified RFC 9421 signature from the platform that completed
-#   the checkout as that credential. This suite does not sign its requests (setup-lane
-#   sets `--signature-policy=off`), so it proves nothing about who it is,
-#   and the order must read as absent. The sales-channel key is shared and
-#   semi-public: serving the order on its strength would let any key holder read
-#   any order by id.
+#   the checkout as that credential. An unsigned request proves nothing about who
+#   sent it, and the sales-channel key is shared and semi-public: serving the order
+#   on its strength would let any key holder read any order by id.
 #
 # So the suite asserts the refusal, and a *success* here is a finding: it means
 # that oracle is open. `not_found` rather than a forbidden-shaped code for the
 # same reason — "exists but not yours" and "does not exist" have to be
-# indistinguishable. Reading an order back successfully needs the suite to sign
-# its requests with a key its platform profile publishes.
+# indistinguishable. The signed customer, whose platform placed its order, has
+# to read it back, which is what makes the refusal mean something.
 ORDER_READ_REFUSAL = Refusal("not_found", "unrecoverable")
+
+NO_SIGNING_KEY = (
+    f"no signing key at ${ucp_signing.KEY_FILE_ENV} (default {ucp_signing.DEFAULT_KEY_FILE.name}), so the read "
+    "would be unsigned and refused: publish the profile with `python -m ucp --public-dir ...`, which creates one"
+)
 
 ORDER_GET = "get_order"
 
@@ -440,7 +452,6 @@ UCP_JOURNEY: tuple[JourneyStep, ...] = (
         detail="read the placed order back",
         args=lambda ctx: {"id": ctx["order_id"]},
         needs=("order_id",),
-        refusal=ORDER_READ_REFUSAL,
     ),
     JourneyStep(
         tool="cancel_cart",
@@ -535,6 +546,19 @@ def _error_body(error: ToolError) -> JsonObject:
     return body
 
 
+def journey_for(persona: Persona) -> tuple[JourneyStep, ...]:
+    """The step list as this persona experiences it.
+
+    One step differs, and only in its verdict: the signed agent reads its order
+    back, and the unsigned one is refused. Every payload is identical, so a
+    difference in outcome is the server's and not the suite's.
+    """
+    if persona.signs:
+        return UCP_JOURNEY
+
+    return tuple(replace(step, refusal=ORDER_READ_REFUSAL) if step.tool == ORDER_GET else step for step in UCP_JOURNEY)
+
+
 def _report_refusal(rep: Reporter, step: JourneyStep, outcome: Outcome, label: str) -> None:
     """Grade a step whose refusal is the pass condition."""
     expected = step.refusal
@@ -578,8 +602,11 @@ def run_ucp_journey(
     reported as skipped rather than silently omitted: a suite that quietly does
     less than it claims is worse than one that fails.
     """
+    steps = journey_for(persona)
+    if not persona.signs:
+        endpoint = endpoint.unsigned()
     if not allow_mutations:
-        for step in UCP_JOURNEY:
+        for step in steps:
             rep.tool_skip(
                 step.tool,
                 f"{step.tool} ({persona.name}: {step.detail})",
@@ -591,8 +618,13 @@ def run_ucp_journey(
     if code := os.environ.get(PROMO_CODE_ENV, ""):
         ctx["promo_code"] = code
 
-    for step in UCP_JOURNEY:
+    for step in steps:
         label = f"{step.tool} ({persona.name}: {step.detail})"
+        if step.tool == ORDER_GET and persona.signs and ucp_signing.load_key() is None:
+            # Unsigned, the read is refused whoever placed the order, so running
+            # it would report a missing key as a broken tool.
+            rep.tool_skip(step.tool, label, NO_SIGNING_KEY)
+            continue
         if missing := step.missing(ctx):
             # Name the precondition, not the symptom. "needs cart_id" points at
             # the step that should have produced it; "not found" does not.

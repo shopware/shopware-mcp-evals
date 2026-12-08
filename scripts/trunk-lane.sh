@@ -30,7 +30,15 @@
 #                         a synced checkout); the eval agent's UCP profile is
 #                         published there. Without it, publish it yourself:
 #                         python -m ucp --public-dir <shopware>/public
-#   UCP_JOURNEY_PROMO_CODE  a promotion code, or discount-apply skips
+#                         Publishing also creates the agent's signing key, or
+#                         reuses it, and publishes its public half.
+#   UCP_SIGNING_KEY_FILE  the agent's private key (default .ucp-agent-key.pem in
+#                         the repo, gitignored). Store requests are signed with
+#                         it, and UCP_PROFILE_URI gains ?kid=<thumbprint>. The
+#                         signed customer reads its order back only under the
+#                         lane's signaturePolicy `log` or `strict`, and the
+#                         unsigned guest shops only under `off` or `log`.
+#   UCP_JOURNEY_PROMO_CODE  a promotion code, or the discount step skips
 #   UCP_JOURNEY_CUSTOMER_EMAIL/_PASSWORD  the account the customer half of the
 #                         journey shops as; registered on first use if absent
 #   MCP_EVALS_REDIS_URL   the Redis pool the lane's MCP sessions use, if it is on

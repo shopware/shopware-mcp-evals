@@ -164,8 +164,8 @@ the job. The Store suite is advisory in every job.
 | test case | axes | how | why not |
 |---|---|---|---|
 | A guest finds a product, loads it with its variants, fills and edits a cart, applies a promotion code, checks out and places an order, and cancels a cart. | endpoint: Store. revision: all three. format: both. | auto: `static`, `revisions`, `next-major`. "find a product to buy", "load the product with its variants", "apply a promotion code", "place the order", "cancel the cart" | Redis: `session-store` runs no Store suite. |
-| An order read is refused, for a guest and a signed-in customer alike: on SDK v1 only a verified signature from the platform that placed the order reads it, and the sales-channel key is shared. | endpoint: Store. revision: all three. format: both. | auto: `static`, `revisions`, `next-major`. "read the placed order back" | Redis: as above. A successful read-back needs the suite to sign its requests (RFC 9421), which it does not. |
-| A signed-in customer runs the same journey, with the same requests. | endpoint: Store. revision: all three. format: both. | auto: `static`, `revisions`, `next-major`. "find a product to buy" | Redis: as above. |
+| An unsigned guest is refused its own order: on SDK v1 only a verified signature from the platform that placed it reads it, and the sales-channel key is shared. | endpoint: Store. revision: all three. format: both. | auto: `static`, `revisions`, `next-major`. "read the placed order back" | Redis: as above. |
+| A signed-in customer that signs its requests runs the same journey and reads the placed order back. | endpoint: Store. revision: all three. format: both. | auto: `static`, `revisions`, `next-major`. "customer: read the placed order back" | Redis: as above. |
 | A signed-in customer can place a second order. | endpoint: Store. revision: all three. format: both. | auto: `static`, `revisions`, `next-major`. "a signed-in buyer can place a second order" | Redis: as above. |
 
 ## By hand, or not at all

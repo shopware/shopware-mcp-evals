@@ -9,11 +9,20 @@ importlib.util.spec_from_file_location because two modules were both named
 `run` and the import would land on whichever came first on the path.
 """
 
+import os
+import tempfile
+from pathlib import Path
 from urllib.parse import urlparse
 
-import pytest
+# Before mcp_client is imported: the Store endpoint it builds at import derives its
+# profile URI from the signing key, and a developer's own key (or the one in
+# .env) would otherwise sign every faked request and put `?kid=` on every URI a
+# test compares. Tests that sign bring a key of their own.
+os.environ["UCP_SIGNING_KEY_FILE"] = str(Path(tempfile.gettempdir()) / "mcp-evals-tests-have-no-signing-key.pem")
 
-import mcp_client
+import pytest  # noqa: E402
+
+import mcp_client  # noqa: E402
 
 # Not connectable, and obviously deliberate if it shows up in a failure message.
 DEAD_LANE = "http://localhost:0"
@@ -46,3 +55,13 @@ def no_developer_shop(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mcp_client, "MCP_URL", f"{DEAD_LANE}/api/_mcp")
     for endpoint in (mcp_client.ADMIN, mcp_client.STORE):
         monkeypatch.setattr(endpoint, "url", f"{DEAD_LANE}{urlparse(endpoint.url).path}")
+
+
+@pytest.fixture(autouse=True)
+def no_signing_key(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A key path of each test's own, which does not exist until the test creates it.
+
+    `python -m ucp` creates the key where this points, so a shared path would let
+    one test's key sign every request of the tests after it.
+    """
+    monkeypatch.setenv("UCP_SIGNING_KEY_FILE", str(tmp_path / "ucp-agent-key.pem"))
