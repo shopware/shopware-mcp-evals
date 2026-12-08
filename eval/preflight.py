@@ -38,7 +38,7 @@ from ucp import AGENT_PROFILE_PATH, agent_header, platform_profile_gaps, profile
 # discovered from the Store API (see discover_store_query), so the probe searches
 # something the shop actually has rather than an invented word.
 PROBES: dict[str, tuple[str, JsonObject]] = {
-    "store": ("search_catalog", {"query": "test"}),
+    "store": ("search_catalog", {"catalog": {"query": "test"}}),
     "admin": ("shopware-entity-search", {"entity": "product", "limit": 1}),
 }
 
@@ -47,8 +47,7 @@ PROBES: dict[str, tuple[str, JsonObject]] = {
 # tolerates a query that matches nothing (empty is a valid answer), while lookup
 # needs a real id and is exactly what the pinned agentic-commerce branch was
 # fixing. The id comes from search's own result, not the Store API, because UCP
-# may namespace product ids differently — this mirrors functional/journeys.py,
-# where `ids` is a single string, not an array.
+# may namespace product ids differently — this mirrors functional/journeys.py.
 STORE_LOOKUP_TOOL = "lookup_catalog"
 
 # The Store API product-listing route, called with the sales-channel access key
@@ -124,7 +123,7 @@ DIAGNOSES = (
     ),
     (
         "idempotency key is required",
-        "A mutating call went out without an Idempotency-Key. See ucp.call_headers.",
+        'A mutating call went out without meta["idempotency-key"]. See ucp.call_arguments.',
     ),
     (
         "internal",
@@ -186,6 +185,11 @@ def _first_product_name(body: object) -> str:
 
     The store-api serializes an EntitySearchResult's `elements` as a list, but a
     dict-of-values is tolerated rather than assuming one shape.
+
+    `translated.name` before `name`: a variant inherits its name, so its own
+    `name` is null and only the translated one is set. On a shop whose first
+    listed product is a variant, reading `name` alone found nothing and the
+    probe fell back to a query that matched nothing, so lookup never ran.
     """
     raw = as_object(body).get("elements")
     # as_object first, then values(): isinstance on an `object` narrows to
@@ -193,7 +197,8 @@ def _first_product_name(body: object) -> str:
     keyed = as_object(raw)
     elements = list(keyed.values()) if keyed else as_list(raw)
     for item in elements:
-        name = str(as_object(item).get("name") or "").strip()
+        product = as_object(item)
+        name = str(as_object(product.get("translated")).get("name") or product.get("name") or "").strip()
         if name:
             return name
     return ""
@@ -233,7 +238,7 @@ def discover_store_query(default: str) -> tuple[str, str]:
         resp = requests.post(
             url,
             headers={"Content-Type": "application/json", "sw-access-key": mc.SW_SC_ACCESS_KEY},
-            json={"limit": 1, "includes": {"product": ["name"]}},
+            json={"limit": 1, "includes": {"product": ["name", "translated"]}},
             timeout=10,
         )
         resp.raise_for_status()
@@ -308,13 +313,16 @@ def run(endpoint_name: str) -> int:
     search_tool, search_args = PROBES["store"]
     print(f"Preflight: {search_tool} on the store endpoint ({endpoint.url})", flush=True)
     print(f"  UCP-Agent: {agent_header(mc.SW_BASE_URL)}", flush=True)
-    query, note = discover_store_query(str(search_args.get("query", "test")))
+    catalog = as_object(search_args.get("catalog"))
+    query, note = discover_store_query(str(catalog.get("query", "test")))
     print(f"  probe query: {query!r} — {note}", flush=True)
 
     failures = 0
 
     # 1) Search, grounded in a real product name, and keep the id it returns.
-    error, text, elapsed, response = _execute(session_id, search_tool, {**search_args, "query": query}, endpoint)
+    error, text, elapsed, response = _execute(
+        session_id, search_tool, {**search_args, "catalog": {**catalog, "query": query}}, endpoint
+    )
     product_id = ""
     if error:
         failures += 1
@@ -326,7 +334,8 @@ def run(endpoint_name: str) -> int:
 
     # 2) Look that product up by its real id — the tool search cannot stand in for.
     if product_id:
-        error, text, elapsed, response = _execute(session_id, STORE_LOOKUP_TOOL, {"ids": product_id}, endpoint)
+        lookup: JsonObject = {"catalog": {"ids": [product_id]}}
+        error, text, elapsed, response = _execute(session_id, STORE_LOOKUP_TOOL, lookup, endpoint)
         if error:
             failures += 1
             _report_failure("store", f"{STORE_LOOKUP_TOOL} (ids {product_id})", error, elapsed, text, response)

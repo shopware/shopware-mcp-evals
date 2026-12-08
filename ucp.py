@@ -18,9 +18,10 @@ The two things this module carries are the ones a caller cannot guess:
 
   * the execution classification, read off the live catalogue rather than
     inferred from names, and
-  * the `UCP-Agent` header, without which every runtime tool rejects the call,
-    and the platform profile it points at (`python -m ucp --public-dir ...`
-    publishes it into the shop's document root).
+  * the `UCP-Agent` header and the `meta` argument (`call_arguments`), without
+    which every runtime tool rejects the call, and the platform profile both
+    point at (`python -m ucp --public-dir ...` publishes it into the shop's
+    document root).
 
 It also carries the lane lookups the Store eval's `{placeholder}`s resolve
 through (`purchasable_product_id`, `seed_lane`), because they are UCP calls.
@@ -32,6 +33,7 @@ means deleting its `STORE_*_RESOLVERS` and the `_ucp_*` helpers beside them.
 import argparse
 import json
 import os
+import re
 import sys
 import uuid
 from collections.abc import Callable
@@ -51,7 +53,7 @@ from eval.result_schema import JsonObject, as_list, as_object
 # surface rather than Shopware's namespace, and nothing marks them as
 # Shopware's. Membership is therefore the explicit set below — `all_classified()`
 # — and a new tool that is not listed is simply not treated as UCP, which is the
-# safe direction: it gets no Idempotency-Key and no execution class, so the
+# safe direction: it gets no `meta` and no execution class, so the
 # functional runner refuses to call it rather than calling it blind.
 #
 # `shopware-store-api-context` is excluded on purpose — see the module docstring.
@@ -62,23 +64,24 @@ READ_ONLY: frozenset[str] = frozenset(
         "get_cart",
         "get_checkout",
         "get_order",
+        "get_product",
         "lookup_catalog",
         "search_catalog",
     }
 )
 
 # Mutating, but the plugin declares `dryRun` on each, so they can be executed
-# safely. These were guessed UNSAFE while the Store endpoint had no snapshot to
-# read schemas from; the list below is taken from the live catalogue.
+# safely. Taken from the live catalogue. Since SDK v1 the binding's default is
+# `dryRun: false`, which COMMITS: toolclass.prepare_call forces it on for every
+# model-issued call, so the default never reaches the server from the eval.
 #
-# `complete_checkout` is the one that can take money, and it is only callable at
-# all because the server offers the safe path.
+# There is no `apply_discount` any more. UCP 2026-08-25 applies codes as
+# `discounts: {"codes": [...]}` on the cart or checkout body, so a discount is an
+# update_cart or update_checkout like any other change.
 DRY_RUNNABLE: frozenset[str] = frozenset(
     {
-        "apply_discount",
         "cancel_cart",
         "cancel_checkout",
-        "complete_checkout",
         "create_cart",
         "create_checkout",
         "update_cart",
@@ -86,9 +89,12 @@ DRY_RUNNABLE: frozenset[str] = frozenset(
     }
 )
 
-# Nothing currently. Kept so a new mutating tool without a dryRun has an obvious
-# home rather than being forced into one of the two above.
-UNSAFE: frozenset[str] = frozenset()
+# `complete_checkout` places the order and takes payment, and since agentic-commerce
+# on SDK v1 it has no dryRun: Shopware's payment and order flows have outbound
+# effects a rolled-back transaction cannot recall (the plugin's
+# docs/mcp-dry-run.md). So the eval grades it on selection alone and never calls
+# it. The buyer journey still completes a checkout, behind --allow-mutations.
+UNSAFE: frozenset[str] = frozenset({"complete_checkout"})
 
 # Every UCP runtime tool rejects a request without this header. The SDK reads
 # the profile URI out of it, fetches that document mid-request and validates it
@@ -264,23 +270,52 @@ def agent_header(base_url: str, profile_uri: str | None = None) -> str:
     return f'profile="{profile_uri_for(base_url, profile_uri)}"'
 
 
-def call_headers(tool: str) -> dict[str, str]:
-    """Per-call headers for a UCP tool, empty for anything else.
+# The argument every UCP tool takes since SDK v1, and its two members. The UCP MCP
+# binding (`mcp.openrpc.json`) carries what REST sends as the `UCP-Agent` and
+# `Idempotency-Key` headers inside the call, as `meta`.
+META_ARGUMENT = "meta"
+META_AGENT = "ucp-agent"
+META_IDEMPOTENCY_KEY = "idempotency-key"
 
-    Mutating UCP operations are rejected outright when `idempotencyRequired` is
-    on — which it is by default — so without this every dry run fails with
-    "Idempotency key is required for mutating UCP requests" before the tool does
-    any work. That reads like a tool-quality problem in the results and is not.
+_PROFILE_MEMBER = re.compile(r'profile="([^"]+)"')
 
-    A fresh key per call is deliberate. The key identifies one logical operation,
-    and the server replays a completed response for a repeated one; reusing a key
-    across fixtures would serve fixture A's answer to fixture B. Dry runs are
-    also careful not to consume the key (see previewMutation in the plugin), so
-    the two never collide.
+
+def profile_from_header(header: str | None) -> str:
+    """The profile URI out of an `agent_header()` value, or "" when there is none."""
+    found = _PROFILE_MEMBER.search(header or "")
+    return found.group(1) if found else ""
+
+
+def call_arguments(tool: str, arguments: JsonObject, agent: str | None) -> JsonObject:
+    """`arguments` with the UCP `meta` a client fills in, for a UCP tool; untouched otherwise.
+
+    `meta` is required on every UCP tool, and nothing in it is the model's to
+    choose: `ucp-agent.profile` names the agent's platform profile, which only the
+    client knows (`agent` is the `UCP-Agent` header the endpoint already sends),
+    and the idempotency key identifies one logical operation. A real MCP host
+    fills both, so the suite does too, for model-issued and functional calls
+    alike (mcp_client.mcp_call is the one place this runs).
+
+    The merge: the client's two members overwrite whatever the caller put there,
+    and any other member the caller sent is kept. A model has no way to know the
+    profile URL and invents one; obeying it would charge the model for the
+    harness's job. The key is overwritten for the reason `uuid4()` is fresh per
+    call: the server replays a stored answer for a repeated key and refuses a
+    different call under it (`idempotency_conflict`), so a key a model reused
+    across fixtures would serve fixture A's answer to fixture B. A dry run spends
+    its key too (UcpMcpToolContext), so the commit after one gets its own.
+
+    Only mutating tools get a key. Reads take none, and complete_checkout, the one
+    tool whose binding requires it, is in UNSAFE and therefore covered.
     """
-    if not is_ucp_tool(tool) or tool not in DRY_RUNNABLE | UNSAFE:
-        return {}
-    return {"Idempotency-Key": str(uuid.uuid4())}
+    if not is_ucp_tool(tool):
+        return arguments
+    meta: JsonObject = dict(as_object(arguments.get(META_ARGUMENT)))
+    if profile := profile_from_header(agent):
+        meta[META_AGENT] = {"profile": profile}
+    if tool in DRY_RUNNABLE | UNSAFE:
+        meta[META_IDEMPOTENCY_KEY] = str(uuid.uuid4())
+    return {**arguments, META_ARGUMENT: meta}
 
 
 def all_classified() -> frozenset[str]:
@@ -323,12 +358,10 @@ def purchasable_product_id(call: ToolCall) -> str:
     Each candidate is therefore tried with a DRY-RUN create_cart, which writes
     nothing, and the first one it accepts is the answer.
     """
-    found = _data(call("search_catalog", {"query": "", "limit": PRODUCT_CANDIDATES}))
+    found = _data(call("search_catalog", {"catalog": {"query": "", "pagination": {"limit": PRODUCT_CANDIDATES}}}))
     for row in as_list(found.get("products")):
         product_id = str(as_object(row).get("id") or "")
-        if product_id and _data(
-            call("create_cart", {"payload": {"line_items": _line_items(product_id)}, "dryRun": True})
-        ):
+        if product_id and _data(call("create_cart", {"cart": {"line_items": _line_items(product_id)}, "dryRun": True})):
             return product_id
     return ""
 
@@ -339,14 +372,14 @@ def seed_lane(call: ToolCall) -> dict[str, str]:
     Invented ids cost the Store suite five fixtures a night. update_cart and
     cancel_cart prompts named a cart that did not exist, so the model read it
     first, as an agent should, got "not found", and was graded for the read.
-    And a dry-run complete_checkout on an invented checkout id answers
-    "incomplete" rather than "not found", so those fixtures passed without the
-    call proving anything.
+    And complete_checkout fixtures named a checkout that did not exist, which
+    graded the model on an id it could not have used.
 
     One cart, and its line item, so `{line_item_id}` names a line in the cart
     `{cart_id}` points at. Every UCP mutation the eval executes is a dry run
-    (DRY_RUNNABLE), so fixtures that cancel this cart or checkout leave it in
-    place for the ones running beside them.
+    (DRY_RUNNABLE), and complete_checkout is never executed (UNSAFE), so
+    fixtures that cancel or complete this cart or checkout leave it in place
+    for the ones running beside them.
 
     An id that could not be created comes back as "" and its fixtures are
     skipped by name.
@@ -355,9 +388,9 @@ def seed_lane(call: ToolCall) -> dict[str, str]:
     if not product_id:
         return {}
     lines = _line_items(product_id)
-    cart = _data(call("create_cart", {"payload": {"line_items": lines}, "dryRun": False}))
+    cart = _data(call("create_cart", {"cart": {"line_items": lines}, "dryRun": False}))
     first_line = as_object(next(iter(as_list(cart.get("line_items"))), None))
-    checkout = _data(call("create_checkout", {"payload": {"line_items": lines}, "dryRun": False}))
+    checkout = _data(call("create_checkout", {"checkout": {"line_items": lines}, "dryRun": False}))
     return {
         "cart_id": str(cart.get("id") or ""),
         "line_item_id": str(first_line.get("id") or ""),

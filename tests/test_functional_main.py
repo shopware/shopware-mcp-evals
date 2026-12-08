@@ -16,8 +16,8 @@ import pytest
 import requests
 
 from eval.result_schema import JsonObject, as_list, as_object
-from functional import journeys
 from functional import runner as R
+from functional.known_failures import KNOWN_FAILURES
 from functional.reporting import Reporter
 from tests.stubs import const, never, raiser
 
@@ -268,7 +268,8 @@ def test_an_unknown_lane_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
 # Annotations and --advisory
 # ---------------------------------------------------------------------------
 def fail_known(rep: Reporter, *_args: object, **_kwargs: object) -> None:
-    rep.check_fail(journeys.SECOND_ORDER_CHECK, "update_checkout: Completed checkout sessions cannot be updated.")
+    entry = KNOWN_FAILURES[0]
+    rep.check_fail(entry.label, f"before {entry.error} after")
 
 
 def fail_new(rep: Reporter, *_args: object, **_kwargs: object) -> None:

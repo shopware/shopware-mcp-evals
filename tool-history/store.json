@@ -4,44 +4,47 @@
     "shopware-toolset-enable",
     "shopware-toolsets-list"
   ],
-  "server_instructions": "This MCP server exposes Store API capabilities. All operations run in the current sales-channel context and use Store API authentication headers. The advertised tool list is not the full catalogue: if no advertised tool matches the requested action, call shopware-tool-search first instead of assuming the action is unsupported, then use shopware-toolsets-list and shopware-toolset-enable to make a matched tool callable if your client cannot invoke it inline.",
+  "server_instructions": "This MCP server exposes Store API capabilities. All operations run in the current sales-channel context and use Store API authentication headers. The advertised tool list is not the full catalogue: if no advertised tool matches the requested action, call shopware-tool-search first instead of assuming the action is unsupported, then use shopware-toolsets-list and shopware-toolset-enable to make a matched tool callable if your client cannot invoke it inline. Read the resource template shopware://openapi/store/entity/{entity} for the Store API schema of an entity: the fields the Store API exposes with their types and allowed values.",
   "tools": [
     {
-      "description": "Apply a discount code to a cart through the shared UCP discount capability. Always use dryRun=true (the default) to check whether the code would be accepted without persisting it, then set dryRun=false to commit.",
-      "inputSchema": {
-        "properties": {
-          "cartId": {
-            "type": "string"
-          },
-          "code": {
-            "type": "string"
-          },
-          "dryRun": {
-            "default": true,
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "cartId",
-          "code"
-        ],
-        "type": "object"
-      },
-      "name": "apply_discount"
-    },
-    {
-      "description": "Cancel a cart through the shared UCP cart capability. Always use dryRun=true (the default) to validate the request without persisting it, then set dryRun=false to commit.",
+      "description": "Cancel a cart through the shared UCP cart capability. With dryRun=true the request is validated and run without persisting anything; the default false commits, as the UCP binding defines the tool. A dry run spends its idempotency key, so give the commit its own.",
       "inputSchema": {
         "properties": {
           "dryRun": {
-            "default": true,
+            "default": false,
             "type": "boolean"
           },
           "id": {
             "type": "string"
+          },
+          "meta": {
+            "description": "UCP request metadata. \"ucp-agent.profile\" is the URL of the platform profile; \"idempotency-key\" makes a write safe to retry.",
+            "properties": {
+              "idempotency-key": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "ucp-agent": {
+                "properties": {
+                  "profile": {
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "ucp-agent"
+            ],
+            "type": "object"
           }
         },
         "required": [
+          "meta",
           "id"
         ],
         "type": "object"
@@ -49,18 +52,44 @@
       "name": "cancel_cart"
     },
     {
-      "description": "Cancel a checkout session through the shared UCP checkout capability. Always use dryRun=true (the default) to validate the request without persisting it, then set dryRun=false to commit.",
+      "description": "Cancel a checkout session through the shared UCP checkout capability. UCP requires meta[\"idempotency-key\"] on this call. With dryRun=true the request is validated and run without persisting anything; the default false commits, as the UCP binding defines the tool. A dry run spends its idempotency key, so give the commit its own.",
       "inputSchema": {
         "properties": {
           "dryRun": {
-            "default": true,
+            "default": false,
             "type": "boolean"
           },
           "id": {
             "type": "string"
+          },
+          "meta": {
+            "description": "UCP request metadata. \"ucp-agent.profile\" is the URL of the platform profile; \"idempotency-key\" makes a write safe to retry.",
+            "properties": {
+              "idempotency-key": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "ucp-agent": {
+                "properties": {
+                  "profile": {
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "ucp-agent"
+            ],
+            "type": "object"
           }
         },
         "required": [
+          "meta",
           "id"
         ],
         "type": "object"
@@ -68,58 +97,136 @@
       "name": "cancel_checkout"
     },
     {
-      "description": "Complete a checkout session through the shared UCP checkout capability. This places the order and takes payment. With dryRun=true (the default) nothing is placed: the current checkout is read back and reported together with anything that would block a commit. Set dryRun=false only once the buyer has confirmed the purchase. The payload parameter is a JSON object matching the UCP checkout.complete request; UCP requires a payment object here. It must carry exactly one instrument whose handler_id is a payment handler the business profile advertises for the sales channel. Otherwise no order is placed and the checkout keeps its status with a recoverable payment_failed error.",
+      "description": "Complete a checkout session through the shared UCP checkout capability: this places the order and takes payment, so call it only once the buyer has confirmed the purchase. There is no dry run; read the checkout with get_checkout first and complete it only when its status is ready_for_complete. The checkout parameter is the UCP complete_checkout request and must carry \"payment\" with an instrument whose handler_id is a payment handler the business profile advertises; otherwise no order is placed and the checkout keeps its status with a payment_failed message. UCP requires meta[\"idempotency-key\"] on this call.",
       "inputSchema": {
         "properties": {
-          "dryRun": {
-            "default": true,
-            "type": "boolean"
+          "checkout": {
+            "type": "object"
           },
           "id": {
             "type": "string"
           },
-          "payload": {
-            "default": {},
+          "meta": {
+            "description": "UCP request metadata. \"ucp-agent.profile\" is the URL of the platform profile; \"idempotency-key\" makes a write safe to retry.",
+            "properties": {
+              "idempotency-key": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "ucp-agent": {
+                "properties": {
+                  "profile": {
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "ucp-agent"
+            ],
             "type": "object"
           }
         },
         "required": [
-          "id"
+          "meta",
+          "id",
+          "checkout"
         ],
         "type": "object"
       },
       "name": "complete_checkout"
     },
     {
-      "description": "Create a cart through the shared UCP cart capability. The payload parameter is a JSON object matching the UCP cart.create request. Always use dryRun=true (the default) to validate the request without persisting it, then set dryRun=false to commit.",
+      "description": "Create a cart through the shared UCP cart capability. The cart parameter is the UCP create_cart request, for example {\"line_items\":[{\"item\":{\"id\":\"product-id\"},\"quantity\":1}]}. With dryRun=true the request is validated and run without persisting anything; the default false commits, as the UCP binding defines the tool. A dry run spends its idempotency key, so give the commit its own.",
       "inputSchema": {
         "properties": {
+          "cart": {
+            "type": "object"
+          },
           "dryRun": {
-            "default": true,
+            "default": false,
             "type": "boolean"
           },
-          "payload": {
-            "default": {},
+          "meta": {
+            "description": "UCP request metadata. \"ucp-agent.profile\" is the URL of the platform profile; \"idempotency-key\" makes a write safe to retry.",
+            "properties": {
+              "idempotency-key": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "ucp-agent": {
+                "properties": {
+                  "profile": {
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "ucp-agent"
+            ],
             "type": "object"
           }
         },
+        "required": [
+          "meta",
+          "cart"
+        ],
         "type": "object"
       },
       "name": "create_cart"
     },
     {
-      "description": "Create a checkout session through the shared UCP checkout capability. The payload parameter is a JSON object matching the UCP checkout.create request. \"line_items\" is always required, even when empty. To convert an existing cart into a checkout send \"cart_id\" together with \"line_items\": [] and the cart is reused as-is; send line_items to start from scratch instead. \"discounts\": {\"codes\": [...]}, \"fulfillment\" and \"buyer_consent\" are also accepted even though the published request schema omits them. Always use dryRun=true (the default) to validate the request without persisting it, then set dryRun=false to commit.",
+      "description": "Create a checkout session through the shared UCP checkout capability. The checkout parameter is the UCP create_checkout request, for example {\"line_items\":[{\"item\":{\"id\":\"product-id\"},\"quantity\":1}]}; \"line_items\" is always required. To turn an existing cart into a checkout send \"cart_id\" together with \"line_items\": []. With dryRun=true the request is validated and run without persisting anything; the default false commits, as the UCP binding defines the tool. A dry run spends its idempotency key, so give the commit its own.",
       "inputSchema": {
         "properties": {
+          "checkout": {
+            "type": "object"
+          },
           "dryRun": {
-            "default": true,
+            "default": false,
             "type": "boolean"
           },
-          "payload": {
-            "default": {},
+          "meta": {
+            "description": "UCP request metadata. \"ucp-agent.profile\" is the URL of the platform profile; \"idempotency-key\" makes a write safe to retry.",
+            "properties": {
+              "idempotency-key": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "ucp-agent": {
+                "properties": {
+                  "profile": {
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "ucp-agent"
+            ],
             "type": "object"
           }
         },
+        "required": [
+          "meta",
+          "checkout"
+        ],
         "type": "object"
       },
       "name": "create_checkout"
@@ -130,9 +237,35 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "meta": {
+            "description": "UCP request metadata. \"ucp-agent.profile\" is the URL of the platform profile; \"idempotency-key\" makes a write safe to retry.",
+            "properties": {
+              "idempotency-key": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "ucp-agent": {
+                "properties": {
+                  "profile": {
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "ucp-agent"
+            ],
+            "type": "object"
           }
         },
         "required": [
+          "meta",
           "id"
         ],
         "type": "object"
@@ -145,9 +278,35 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "meta": {
+            "description": "UCP request metadata. \"ucp-agent.profile\" is the URL of the platform profile; \"idempotency-key\" makes a write safe to retry.",
+            "properties": {
+              "idempotency-key": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "ucp-agent": {
+                "properties": {
+                  "profile": {
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "ucp-agent"
+            ],
+            "type": "object"
           }
         },
         "required": [
+          "meta",
           "id"
         ],
         "type": "object"
@@ -160,9 +319,35 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "meta": {
+            "description": "UCP request metadata. \"ucp-agent.profile\" is the URL of the platform profile; \"idempotency-key\" makes a write safe to retry.",
+            "properties": {
+              "idempotency-key": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "ucp-agent": {
+                "properties": {
+                  "profile": {
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "ucp-agent"
+            ],
+            "type": "object"
           }
         },
         "required": [
+          "meta",
           "id"
         ],
         "type": "object"
@@ -170,31 +355,124 @@
       "name": "get_order"
     },
     {
-      "description": "Load products by id from the current Store API sales-channel catalog through the shared UCP catalog capability. The ids parameter is a string, NOT an array: pass a JSON array string such as [\"id-a\",\"id-b\"], or a single id, or a comma-separated list of ids.",
+      "description": "Load one product with its variants and option availability from the current Store API sales-channel catalog through the shared UCP catalog capability. The catalog parameter is the UCP get_product request, for example {\"id\":\"product-id\",\"selected\":[{\"name\":\"Color\",\"label\":\"Red\"}]}.",
       "inputSchema": {
         "properties": {
-          "ids": {
-            "default": "[]",
-            "type": "string"
+          "catalog": {
+            "type": "object"
+          },
+          "meta": {
+            "description": "UCP request metadata. \"ucp-agent.profile\" is the URL of the platform profile; \"idempotency-key\" makes a write safe to retry.",
+            "properties": {
+              "idempotency-key": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "ucp-agent": {
+                "properties": {
+                  "profile": {
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "ucp-agent"
+            ],
+            "type": "object"
           }
         },
+        "required": [
+          "meta",
+          "catalog"
+        ],
+        "type": "object"
+      },
+      "name": "get_product"
+    },
+    {
+      "description": "Load products by id from the current Store API sales-channel catalog through the shared UCP catalog capability. The catalog parameter is the UCP lookup_catalog request, for example {\"ids\":[\"id-a\",\"id-b\"]}.",
+      "inputSchema": {
+        "properties": {
+          "catalog": {
+            "type": "object"
+          },
+          "meta": {
+            "description": "UCP request metadata. \"ucp-agent.profile\" is the URL of the platform profile; \"idempotency-key\" makes a write safe to retry.",
+            "properties": {
+              "idempotency-key": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "ucp-agent": {
+                "properties": {
+                  "profile": {
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "ucp-agent"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "meta",
+          "catalog"
+        ],
         "type": "object"
       },
       "name": "lookup_catalog"
     },
     {
-      "description": "Search the current Store API sales-channel catalog through the same UCP catalog capability used by REST, A2A, and embedded flows.",
+      "description": "Search the current Store API sales-channel catalog through the same UCP catalog capability used by REST, A2A, and embedded flows. The catalog parameter is the UCP search_catalog request, for example {\"query\":\"shoes\",\"pagination\":{\"limit\":10}}.",
       "inputSchema": {
         "properties": {
-          "limit": {
-            "default": 10,
-            "type": "integer"
+          "catalog": {
+            "type": "object"
           },
-          "query": {
-            "default": "",
-            "type": "string"
+          "meta": {
+            "description": "UCP request metadata. \"ucp-agent.profile\" is the URL of the platform profile; \"idempotency-key\" makes a write safe to retry.",
+            "properties": {
+              "idempotency-key": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "ucp-agent": {
+                "properties": {
+                  "profile": {
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "ucp-agent"
+            ],
+            "type": "object"
           }
         },
+        "required": [
+          "meta",
+          "catalog"
+        ],
         "type": "object"
       },
       "name": "search_catalog"
@@ -250,46 +528,98 @@
       "name": "shopware-toolsets-list"
     },
     {
-      "description": "Set or change the quantity of a line item, or add, remove, or replace the line items, in an existing cart through the shared UCP cart capability. Use this, NOT get_cart, for any change to the cart contents or line-item quantities. The payload parameter is a JSON object matching the UCP cart.update request: it carries the complete \"line_items\" array; the cart id travels as the id parameter and is not repeated in the payload. line_items replaces the cart contents rather than patching them, so always resend every line you want to keep. Always use dryRun=true (the default) to validate the request without persisting it, then set dryRun=false to commit.",
+      "description": "Set or change the quantity of a line item, add, remove, or replace the line items, or apply discount codes, in an existing cart through the shared UCP cart capability. Use this, NOT get_cart, for any change to the cart. The cart parameter is the UCP update_cart request: it carries the complete \"line_items\" array, and \"discounts\":{\"codes\":[...]} to apply codes; the cart id travels as the id parameter. line_items replaces the cart contents rather than patching them, so always resend every line you want to keep. With dryRun=true the request is validated and run without persisting anything; the default false commits, as the UCP binding defines the tool. A dry run spends its idempotency key, so give the commit its own.",
       "inputSchema": {
         "properties": {
+          "cart": {
+            "type": "object"
+          },
           "dryRun": {
-            "default": true,
+            "default": false,
             "type": "boolean"
           },
           "id": {
             "type": "string"
           },
-          "payload": {
-            "default": {},
+          "meta": {
+            "description": "UCP request metadata. \"ucp-agent.profile\" is the URL of the platform profile; \"idempotency-key\" makes a write safe to retry.",
+            "properties": {
+              "idempotency-key": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "ucp-agent": {
+                "properties": {
+                  "profile": {
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "ucp-agent"
+            ],
             "type": "object"
           }
         },
         "required": [
-          "id"
+          "meta",
+          "id",
+          "cart"
         ],
         "type": "object"
       },
       "name": "update_cart"
     },
     {
-      "description": "Update a checkout session through the shared UCP checkout capability. The payload parameter is a JSON object matching the UCP checkout.update request. line_items is required and replaces the checkout contents rather than patching them, so resend every line you want to keep even when you only mean to change the buyer or the fulfillment address. Always use dryRun=true (the default) to validate the request without persisting it, then set dryRun=false to commit.",
+      "description": "Update a checkout session through the shared UCP checkout capability. The checkout parameter is the UCP update_checkout request; the checkout id travels as the id parameter and must not appear inside checkout. Update is a full replacement: \"line_items\" is required and replaces the checkout contents, so resend every line you want to keep even when you only mean to change the buyer, the fulfillment or the discount codes. With dryRun=true the request is validated and run without persisting anything; the default false commits, as the UCP binding defines the tool. A dry run spends its idempotency key, so give the commit its own.",
       "inputSchema": {
         "properties": {
+          "checkout": {
+            "type": "object"
+          },
           "dryRun": {
-            "default": true,
+            "default": false,
             "type": "boolean"
           },
           "id": {
             "type": "string"
           },
-          "payload": {
-            "default": {},
+          "meta": {
+            "description": "UCP request metadata. \"ucp-agent.profile\" is the URL of the platform profile; \"idempotency-key\" makes a write safe to retry.",
+            "properties": {
+              "idempotency-key": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "ucp-agent": {
+                "properties": {
+                  "profile": {
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "profile"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "ucp-agent"
+            ],
             "type": "object"
           }
         },
         "required": [
-          "id"
+          "meta",
+          "id",
+          "checkout"
         ],
         "type": "object"
       },
@@ -310,7 +640,6 @@
       "name": "ucp",
       "title": "Ucp tools",
       "tools": [
-        "apply_discount",
         "cancel_cart",
         "cancel_checkout",
         "complete_checkout",
@@ -319,6 +648,7 @@
         "get_cart",
         "get_checkout",
         "get_order",
+        "get_product",
         "lookup_catalog",
         "search_catalog",
         "update_cart",

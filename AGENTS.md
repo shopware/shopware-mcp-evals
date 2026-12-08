@@ -107,8 +107,10 @@ sequenceDiagram
   resolved (`session-store`: see [Session store](#session-store)). It installs
   Shopware at the pinned `shopware.sha` and checks the plugin repos out at their **default branch**, so
   plugin churn can turn a run red without a change here — except
-  `agentic-commerce`, which also tracks its default branch (the #154 pin this
-  line used to describe was removed once the fix landed upstream).
+  `agentic-commerce`, which is checked out at `feature/sdk-v1` (with
+  ucp-php-sdk `1.0.0-beta11`) until that branch merges, because the Store suite
+  speaks its tool shape and no longer main's. Both fallbacks sit in setup-lane
+  and go when it merges; `agentic_commerce_ref` / `ucp_sdk_ref` override them.
   The lane cannot be shared between jobs: it is a live MySQL plus a daemonised
   server. Each job pays ~140s for its own, in parallel. What that buys is a
   failure you can locate — one job failing no longer skips the rest, which used
@@ -491,9 +493,11 @@ placeholders resolve through UCP instead (`STORE_PLACEHOLDER_RESOLVERS`, logic i
 `ucp.py`). `{product_id}` is a product a dry-run cart accepts, not just one the
 catalogue returns. `{cart_id}`, `{line_item_id}` and `{checkout_id}` are one cart
 and one checkout created under `--seed-lane`. Every UCP mutation the eval executes
-is a dry run, so the fixtures share them safely. A dry-run `complete_checkout`
-answers "incomplete" for an id that does not exist, so an invented checkout id
-passes without proving anything.
+is a dry run, so the fixtures share them safely. `complete_checkout` is never
+executed: on SDK v1 it has no dryRun and places the order, so it is `UNSAFE` in
+`ucp.py` and graded on selection alone. The `meta` every UCP tool requires
+(agent profile, idempotency key) is filled in by `mcp_client.mcp_call` through
+`ucp.call_arguments`, overwriting whatever the model guessed for those two.
 
 The rate is over fixtures that **ran**. Skipped ones (expected tool not
 registered) never gate. Errored ones (server 500, throttling 429) are excluded
@@ -610,7 +614,7 @@ the `Mcp-Session-Id` response header scopes toolset enablement.
 | `functional/runner.py` | v2 discovery mechanics + per-tool minimal-payload calls (`--endpoint admin\|store`) |
 | `functional/reporting.py` | Reusable pass/fail/skip harness, JSON report writer, and the per-tool health map the eval gate consumes. Skips are **recorded with a reason**, not just counted: proven-working, proven-broken and nobody-tried have to stay distinguishable |
 | `functional/known_failures.py` | Failures already filed, and what each waits for. Matched by check label and error, so a new cause on a known check still reads as new |
-| `functional/journeys.py` | The UCP buyer journey, run twice: as a guest (whose order read must be **refused** — the spec requires authentication, and the sales-channel key is shared) and as a logged-in customer (whose order read must succeed). Commits, behind `--allow-mutations` |
+| `functional/journeys.py` | The UCP buyer journey, run twice, as a guest and as a logged-in customer, with identical requests. Both must be **refused** the order read: on SDK v1 only a verified signature from the platform that placed the order reads it, and the suite does not sign. Commits, behind `--allow-mutations` |
 | `functional/sessions.py` | Where the sessions live: Redis keys, TTL, endpoint separation, `DELETE`, and refusal once the key is gone. Needs `--redis-url` / `MCP_EVALS_REDIS_URL`, skips without. See [Session store](#session-store) |
 | `functional/resp.py` | The four Redis commands `sessions.py` needs, over a socket, so the check needs no Redis client library |
 | `functional/principals.py` | The allowlist matrix's throwaway integrations, users and ACL role, created through the Admin API with the suite's own key (`client_credentials` accepts `SWUA…`) and deleted in a `finally`. Also the two password users `functional/oauth.py` signs in as (`sign_in_users`). Behind `--provision-principals` |

@@ -26,8 +26,9 @@ them server-side is what would fix that.
 
 The Store endpoint used to be almost entirely unsafe for a different reason —
 there was no snapshot to read schemas from, so anything that might mutate was
-guessed unsafe. The plugin has since added dryRun to exactly its mutating tools,
-so that guess is gone and only the three admin tools above remain.
+guessed unsafe. The plugin has since added dryRun to its mutating tools, so that
+guess is gone. One went back: on SDK v1 `complete_checkout` places the order with
+no dryRun (see ucp.UNSAFE), so the eval grades it on selection alone.
 
 A tool in none of the three sets is not executed either — an unclassified tool
 is loud (tests/test_toolclass.py fails on it) rather than quietly assumed safe.

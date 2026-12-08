@@ -353,9 +353,8 @@ def _rpc(
     session_id: str | None = None,
     rpc_id: int = 1,
     endpoint: Endpoint = ADMIN,
-    extra_headers: dict[str, str] | None = None,
 ) -> requests.Response:
-    headers = {**endpoint.request_headers(), **(extra_headers or {})}
+    headers = endpoint.request_headers()
     # Streamable HTTP requires the client to accept both reply shapes; the server
     # answers application/json for a lone response and text/event-stream when it
     # also has to push a notification (e.g. tools/list_changed after an enable).
@@ -455,10 +454,9 @@ def _rpc_json(
     session_id: str | None = None,
     rpc_id: int = 1,
     endpoint: Endpoint = ADMIN,
-    extra_headers: dict[str, str] | None = None,
 ) -> McpResponse:
     """_rpc plus response extraction (single JSON object or SSE stream)."""
-    return _response(_rpc(method, params, session_id, rpc_id, endpoint, extra_headers), rpc_id)
+    return _response(_rpc(method, params, session_id, rpc_id, endpoint), rpc_id)
 
 
 def mcp_init(endpoint: Endpoint = ADMIN) -> tuple[str, str]:
@@ -584,8 +582,14 @@ class StatelessReply:
 def mcp_stateless(method: str, params: JsonObject | None = None, endpoint: Endpoint = ADMIN) -> StatelessReply:
     """One request on the stateless revision. Never raises on an HTTP error:
     refusals are what several checks read, so the status is part of the reply."""
-    headers, body = stateless_request(method, params or {})
-    headers = {**endpoint.request_headers(), **ucp.call_headers(str((params or {}).get("name", ""))), **headers}
+    params = params or {}
+    if method == "tools/call":
+        params = {
+            **params,
+            "arguments": _with_ucp_meta(str(params.get("name", "")), _as_object(params.get("arguments")), endpoint),
+        }
+    headers, body = stateless_request(method, params)
+    headers = {**endpoint.request_headers(), **headers}
     resp: requests.Response | None = None
     for attempt in range(THROTTLE_MAX_RETRIES + 1):
         resp = requests.post(endpoint.url, headers=headers, json=body, timeout=60)  # pyright: ignore[reportArgumentType]
@@ -700,14 +704,18 @@ def mcp_call(session_id: str, tool: str, arguments: JsonObject, endpoint: Endpoi
     """Call a tool. Returns the full JSON-RPC response dict."""
     return _rpc_json(
         "tools/call",
-        {"name": tool, "arguments": arguments},
+        {"name": tool, "arguments": _with_ucp_meta(tool, arguments, endpoint)},
         session_id,
         rpc_id=99,
         endpoint=endpoint,
-        # UCP-specific, and the only other UCP reference in this module — see
-        # ucp.py. Empty for every non-UCP tool, so the admin path is untouched.
-        extra_headers=ucp.call_headers(tool),
     )
+
+
+def _with_ucp_meta(tool: str, arguments: JsonObject, endpoint: Endpoint) -> JsonObject:
+    """The arguments with the UCP `meta` a client fills in. UCP-specific, and the
+    only other UCP reference in this module — see ucp.call_arguments. Returns
+    `arguments` untouched for every non-UCP tool, so the admin path is too."""
+    return ucp.call_arguments(tool, arguments, endpoint.auth_headers.get("UCP-Agent"))
 
 
 def mcp_request(method: str, params: JsonObject, session_id: str, endpoint: Endpoint = ADMIN) -> McpResponse:
