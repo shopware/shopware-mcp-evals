@@ -24,7 +24,12 @@
 #   SW_BASE_URL           the shop, e.g. http://trunk.localhost:8088
 #   SW_SC_ACCESS_KEY      sales-channel access key for that shop
 #   SW_ACCESS_KEY/SECRET  integration credentials, for the admin suite
-#   UCP_PROFILE_URI       a profile URL the SERVER can fetch (see above)
+#   UCP_PROFILE_URI       a profile URL the SERVER can fetch (see above), e.g.
+#                         http://localhost:8000/mcp-evals-ucp-agent.json
+#   SHOPWARE_PUBLIC_DIR   the shop's public/ as seen from here (a bind mount or
+#                         a synced checkout); the eval agent's UCP profile is
+#                         published there. Without it, publish it yourself:
+#                         python -m ucp --public-dir <shopware>/public
 #   UCP_JOURNEY_PROMO_CODE  a promotion code, or discount-apply skips
 #   UCP_JOURNEY_CUSTOMER_EMAIL/_PASSWORD  the account the customer half of the
 #                         journey shops as; registered on first use if absent
@@ -50,12 +55,20 @@ done
 : "${SW_BASE_URL:?set SW_BASE_URL to the trunk lane, e.g. http://trunk.localhost:8088}"
 
 echo "=== lane: ${SW_BASE_URL}"
+# The agent's platform profile. Not the shop's /.well-known/ucp: UCP SDK v1
+# validates the fetched profile as a platform profile, and the shop's business
+# profile fails that with 422 profile_malformed.
+if [ -n "${SHOPWARE_PUBLIC_DIR:-}" ]; then
+  "${PYTHON}" -m ucp --public-dir "${SHOPWARE_PUBLIC_DIR}" --shop-url "${SW_BASE_URL}"
+else
+  echo "WARNING: SHOPWARE_PUBLIC_DIR is unset, so the UCP agent profile was not (re)published."
+fi
 if [ -n "${UCP_PROFILE_URI:-}" ]; then
   echo "=== UCP profile (fetched by the server): ${UCP_PROFILE_URI}"
 else
-  echo "WARNING: UCP_PROFILE_URI is unset, so the server will fetch ${SW_BASE_URL}/.well-known/ucp."
+  echo "WARNING: UCP_PROFILE_URI is unset, so the server will fetch ${SW_BASE_URL}/mcp-evals-ucp-agent.json."
   echo "         If the shop is published on a host-mapped port, the server cannot reach that and"
-  echo "         every UCP tool fails with an opaque internal error. Set it to a port the server serves."
+  echo "         every UCP tool fails. Set it to a port the server serves itself on."
 fi
 
 # Preflight first: one direct call, no model, ~1s. It fails with a named cause,

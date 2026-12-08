@@ -463,7 +463,7 @@ runs:
           # Without this every UCP runtime tool rejects every call, and the
           # Store suite measures nothing.
           #
-          # Each one carries a `UCP-Agent: <name> profile="<uri>"` header whose
+          # Each one carries a `UCP-Agent: profile="<uri>"` header whose
           # URI the SDK fetches and validates (UrlSafetyValidator). Plain http is
           # refused unless BOTH isLocalHost() accepts the host AND dev mode is on
           # — a deliberate SSRF guard, since the server is about to fetch a URL an
@@ -1431,6 +1431,31 @@ runs:
         bin/console debug:dotenv --no-ansi 2>/dev/null \
           | grep 'SWAG_AGENTIC_COMMERCE_UCP_PROFILE_FETCHING_DEVELOPMENT_MODE' \
           | tr -s ' ' || echo "  (not reported by debug:dotenv)"
+
+    # The eval agent's UCP platform profile, served by the shop from public/
+    # beside the media-upload probe. ucp.agent_header points UCP-Agent at
+    # ${APP_URL}/mcp-evals-ucp-agent.json, which in CI is both the published URL
+    # and one the server reaches over plain http on localhost.
+    #
+    # It used to point at the shop's own /.well-known/ucp. SDK v1 validates the
+    # fetched document as a PLATFORM profile, whose payment handlers require
+    # `schema`, and the shop's business profile omits it on purpose — so every
+    # Store call answered 422 profile_malformed. The version is read from the
+    # shop's own profile, so this follows whichever plugin branch the lane runs.
+    - name: Publish the eval agent's UCP profile
+      shell: bash
+      if: ${{ !cancelled() && inputs.run_store == 'true' && env.STORE_PLUGIN_OK == 'true' }}
+      env:
+        APP_URL: ${{ inputs.app_url }}
+      run: |
+        set -euo pipefail
+        if ! python -m ucp --public-dir "$GITHUB_WORKSPACE/shopware/public" --shop-url "${APP_URL}"; then
+          echo "::warning::Could not publish the eval agent's UCP profile; every Store call will fail fetching ${APP_URL}/mcp-evals-ucp-agent.json."
+          exit 0
+        fi
+        if ! curl -fsS -o /dev/null "${APP_URL}/mcp-evals-ucp-agent.json"; then
+          echo "::warning::The eval agent's UCP profile is written but not served at ${APP_URL}/mcp-evals-ucp-agent.json."
+        fi
 
     # The Store catalogue has never been snapshotted, so everything that
     # derives from one had to be guessed for it: toolclass could not read

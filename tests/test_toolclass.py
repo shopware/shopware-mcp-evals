@@ -281,18 +281,27 @@ def test_store_api_context_is_core_and_stays_behind() -> None:
     assert TC.classify("shopware-store-api-context") == "read_only"
 
 
-def test_the_agent_header_carries_a_quoted_profile_uri() -> None:
-    """The SDK reads it with /profile="([^"]+)"/ — an unquoted or absent URI is
-    rejected before the tool runs."""
-    import re
-
+def test_the_agent_header_is_a_bare_profile_member(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SDK v1 parses UCP-Agent as an RFC 8941 dictionary and refused the old
+    `shopware-mcp-evals profile="..."` with 400 invalid_profile_url; SDK 0.0.x
+    reads /profile="([^"]+)"/. Exactly one quoted `profile` member satisfies both."""
     import ucp
 
-    header = ucp.agent_header("http://shop.example.com/")
+    monkeypatch.delenv("UCP_PROFILE_URI", raising=False)
 
-    profile = re.search(r'profile="([^"]+)"', header)
-    assert profile is not None
-    assert profile.group(1) == "http://shop.example.com/.well-known/ucp"
+    assert ucp.agent_header("http://shop.example.com/") == 'profile="http://shop.example.com/mcp-evals-ucp-agent.json"'
+
+
+def test_the_default_profile_is_the_published_agent_profile_not_the_shops(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shop's /.well-known/ucp is a business profile, and SDK v1 rejects it as
+    the agent's with 422 profile_malformed."""
+    import ucp
+
+    monkeypatch.delenv("UCP_PROFILE_URI", raising=False)
+
+    assert ".well-known" not in ucp.profile_uri_for("http://shop.test")
+    monkeypatch.setenv("UCP_PROFILE_URI", "http://localhost:8000/x.json")
+    assert ucp.profile_uri_for("http://shop.test") == "http://localhost:8000/x.json"
 
 
 def test_an_explicit_profile_uri_wins() -> None:
