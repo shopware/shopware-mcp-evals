@@ -242,7 +242,7 @@ sequenceDiagram
   another, and `mcp_init` fails if the server negotiates anything else. See
   `docs/plans/protocol-eras.md` for the matrix this is building towards.
 
-## UCP: six gates before a tool runs
+## UCP: seven gates before a tool runs
 
 All defaults, none visible in any tool description, and each fails the whole
 Store suite. In order of when they fire:
@@ -255,6 +255,7 @@ Store suite. In order of when they fire:
 | `agentAllowlist` | `Agent profile host is not allowed` | falls back to the sales-channel domains; `--agent-allowlist=<host>` |
 | `platformAllowlist` | `Platform profile host is not allowed` | falls back to the **host of the incoming request**; `--platform-allowlist=<host>` |
 | plain http | `Plain http is only allowed when profile fetching development mode is enabled` | set `ucp_sdk.profile_fetching_development_mode: true` in `config/packages/`. The `SWAG_AGENTIC_COMMERCE_UCP_PROFILE_FETCHING_DEVELOPMENT_MODE` env var works only if it reaches the process serving the request — the daemonized server, the CLI and the runner are three different environments, so `.env.local` is not enough. `isLocalHost()` accepts `localhost`, `127.0.0.1`, `::1` and `.localhost` subdomains. |
+| platform profile | `422 profile_malformed`: `The platform profile violates the UCP profile schema.` | SDK v1 validates the fetched profile against `platform_schema`, which requires `spec` **and** `schema` on every payment handler. The shop's `/.well-known/ucp` is a business profile and omits `schema`, so it cannot stand in for the agent's. `python -m ucp --public-dir <shopware>/public` publishes the suite's own as `/mcp-evals-ucp-agent.json` (setup-lane does), and `UCP-Agent` must be a bare `profile="<url>"` — a leading token is `400 invalid_profile_url` on SDK v1. |
 
 ### Exposure lives in the plugin's own table, not `system_config`
 

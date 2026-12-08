@@ -28,6 +28,7 @@ import mcp_client as mc
 import toolclass
 from eval.result_schema import JsonObject, McpResponse, as_list, as_object
 from mcp_result import read_result
+from ucp import AGENT_PROFILE_PATH, agent_header, platform_profile_gaps, profile_uri_for
 
 # A read-only tool per endpoint whose success proves the whole chain works:
 # session, toolset enable, argument validation, and — on store — the UCP-Agent
@@ -73,6 +74,23 @@ DIAGNOSES = (
         "development-mode check accepts only bare localhost/127.0.0.1/::1, so a "
         "`<shop>.localhost` host is rejected before any fetch is attempted "
         "(ucp-php-sdk#108 documents that half as unfixed).",
+    ),
+    (
+        # SDK v1 validates the fetched profile as a PLATFORM profile. The shop's
+        # own /.well-known/ucp is a business profile, whose payment handlers may
+        # omit `schema`, so sending it as the agent's answers 422 with this text.
+        "violates the ucp profile schema",
+        "The server fetched the profile URI and it is not a valid UCP platform profile. "
+        "The shop's own /.well-known/ucp is a BUSINESS profile and fails here (its payment "
+        "handlers lack `schema`). Publish the suite's agent profile with "
+        "`python -m ucp --public-dir <shopware>/public` and point UCP_PROFILE_URI at "
+        f"<a URL the server reaches>{AGENT_PROFILE_PATH}.",
+    ),
+    (
+        # SDK v1 parses UCP-Agent as an RFC 8941 dictionary.
+        "carries no profile=",
+        "The UCP-Agent header is not an RFC 8941 dictionary with a `profile` member. It must be "
+        '`profile="<url>"`, with no bare token in front — see ucp.agent_header.',
     ),
     (
         "ucp-agent header",
@@ -287,11 +305,9 @@ def run(endpoint_name: str) -> int:
         _report_failure(endpoint_name, tool, error, elapsed, text, response)
         return 1
 
-    import ucp
-
     search_tool, search_args = PROBES["store"]
     print(f"Preflight: {search_tool} on the store endpoint ({endpoint.url})", flush=True)
-    print(f"  UCP-Agent: {ucp.agent_header(mc.SW_BASE_URL)}", flush=True)
+    print(f"  UCP-Agent: {agent_header(mc.SW_BASE_URL)}", flush=True)
     query, note = discover_store_query(str(search_args.get("query", "test")))
     print(f"  probe query: {query!r} — {note}", flush=True)
 
@@ -320,6 +336,9 @@ def run(endpoint_name: str) -> int:
     return 1 if failures else 0
 
 
+VALID_PROFILE = "valid UCP platform profile"
+
+
 def probe_profile(uri: str) -> tuple[int | None, str]:
     """Fetch the UCP profile URI and say whether it is one.
 
@@ -338,7 +357,10 @@ def probe_profile(uri: str) -> tuple[int | None, str]:
         return 200, "200 but not JSON — almost certainly an error page"
     if "ucp" not in as_object(body):
         return 200, "200 and JSON, but no `ucp` key — not a UCP profile"
-    return 200, "valid UCP profile"
+    gaps = platform_profile_gaps(body)
+    if gaps:
+        return 200, f"a UCP profile, but not a platform one ({'; '.join(gaps[:3])})"
+    return 200, VALID_PROFILE
 
 
 def profile_report(error: str) -> str:
@@ -357,12 +379,19 @@ def profile_report(error: str) -> str:
     it. This function probes it from HERE, which is a different question — see the
     note it prints when the two can disagree.
     """
-    import ucp
-
-    uri = ucp.agent_header(mc.SW_BASE_URL).split('profile="', 1)[-1].rstrip('"')
+    uri = profile_uri_for(mc.SW_BASE_URL)
     status, verdict = probe_profile(uri)
     lines = ["\n  --- the UCP profile the server has to fetch ---", f"  {uri} -> {status or 'no response'}: {verdict}"]
-    if verdict != "valid UCP profile":
+    if status is None:
+        # Measured: UCP_PROFILE_URI=http://localhost:8000/... is right for a
+        # containerised lane and unreachable from the host running this. Calling
+        # that "the cause" sent the reader to fix a URI that worked.
+        lines.append(
+            "  Unreachable FROM HERE, which does not settle whether the server reaches it: "
+            "inside a container the shop is usually its own http://localhost:<internal-port>. "
+            "Check from the server, e.g. `curl` inside the web container."
+        )
+    elif verdict != VALID_PROFILE:
         lines.append(
             "  This is the cause. The server fetches that URI while handling the call, and a "
             "failure there escapes as a bare `internal`. Point UCP_PROFILE_URI at a URL the "

@@ -540,7 +540,9 @@ jobs:
             fi
 
             echo "--- can the profile URI actually be fetched? ---"
-            profile="${APP_URL}/.well-known/ucp"
+            # The URI preflight printed, which is the one ucp.agent_header sends:
+            # the agent profile setup-lane publishes, not the shop's own.
+            profile="${profile_uri:-${APP_URL}/mcp-evals-ucp-agent.json}"
             code=$(curl -s -o /tmp/profile.json -w '%{http_code}' --max-time 10 "${profile}" || echo "000")
             echo "GET ${profile} -> ${code}"
             [ "${code}" = "200" ] && head -c 300 /tmp/profile.json && echo
@@ -563,7 +565,7 @@ jobs:
             rest_out=$(curl -sS -X POST "${rest}" \
               -H 'Content-Type: application/json' \
               -H "sw-access-key: ${SW_SC_ACCESS_KEY}" \
-              -H "UCP-Agent: shopware-mcp-evals profile=\"${APP_URL}/.well-known/ucp\"" \
+              -H "UCP-Agent: profile=\"${profile}\"" \
               -d '{"query":"test","limit":5}' \
               -w '\nHTTP %{http_code}' --max-time 20 2>&1 || true)
             echo "${rest_out}" | head -c 800

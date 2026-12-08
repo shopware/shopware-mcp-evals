@@ -18,7 +18,9 @@ The two things this module carries are the ones a caller cannot guess:
 
   * the execution classification, read off the live catalogue rather than
     inferred from names, and
-  * the `UCP-Agent` header, without which every runtime tool rejects the call.
+  * the `UCP-Agent` header, without which every runtime tool rejects the call,
+    and the platform profile it points at (`python -m ucp --public-dir ...`
+    publishes it into the shop's document root).
 
 It also carries the lane lookups the Store eval's `{placeholder}`s resolve
 through (`purchasable_product_id`, `seed_lane`), because they are UCP calls.
@@ -27,9 +29,14 @@ which imports this module. `eval/runner.py` wires them in, so dropping UCP also
 means deleting its `STORE_*_RESOLVERS` and the `_ucp_*` helpers beside them.
 """
 
+import argparse
+import json
 import os
+import sys
 import uuid
 from collections.abc import Callable
+from pathlib import Path
+from typing import cast
 
 from eval.result_schema import JsonObject, as_list, as_object
 
@@ -83,44 +90,146 @@ DRY_RUNNABLE: frozenset[str] = frozenset(
 # home rather than being forced into one of the two above.
 UNSAFE: frozenset[str] = frozenset()
 
-# Every UCP runtime tool rejects a request without this header. The SDK reads it
-# with /profile="([^"]+)"/ and then fetches the URI, so it has to be a real
-# document served by a host the instance allows — see UrlSafetyValidator in
-# ucp-php-sdk. The shop's own published profile is the default because it always
-# exists and needs no separate service.
+# Every UCP runtime tool rejects a request without this header. The SDK reads
+# the profile URI out of it, fetches that document mid-request and validates it
+# as a PLATFORM profile, so it has to be a real agent profile served by a host
+# the instance allows — see UrlSafetyValidator in ucp-php-sdk.
 #
-# Note this is the shop's *service* profile, not an agent profile. Override with
-# UCP_PROFILE_URI once a real agent profile exists; the shop's own is a stand-in.
+# It used to be the shop's own `/.well-known/ucp`, as a stand-in. SDK v1
+# (UCP 2026-08-25) ended that: it validates the fetched document against
+# `profile.json#/$defs/platform_schema`, whose payment handlers require `spec`
+# AND `schema`, while the business schema the shop publishes requires neither —
+# and agentic-commerce deliberately omits `schema` on its offline handlers. So
+# the shop's profile is a valid business profile and an invalid platform one,
+# and every Store call answered 422 `profile_malformed`. The suite now publishes
+# its own platform profile (`platform_profile`, `python -m ucp`) into the shop's
+# `public/`, beside the media-upload probe, and points the header at that.
 #
-# Two gates sit behind this, and only one of them is configurable:
+# Two gates sit behind the fetch, and both are lane config:
 #
 #   agentAllowlist  falls back to the sales-channel domains when unset, so it
 #                   passes by default. `ucp:config:set --agent-allowlist=<host>`
 #                   fixes it when an instance has set one.
-#   plain http      allowed only when the host is exactly localhost/127.0.0.1/::1
-#                   AND SWAG_AGENTIC_COMMERCE_UCP_PROFILE_FETCHING_DEVELOPMENT_MODE
-#                   is on. CI meets both (APP_URL is http://localhost:8000, and
-#                   the workflow sets the flag).
+#   plain http      allowed only for localhost/127.0.0.1/::1 and `.localhost`
+#                   subdomains, AND only with profile-fetching development mode
+#                   on. CI meets both (APP_URL is http://localhost:8000, and
+#                   setup-lane sets the flag).
 #
-# A local `<shop>.localhost` instance fails the host half upstream: the SDK's
-# isLocalHost() is an exact match on the bare name, so a `.localhost` subdomain —
-# loopback by RFC 6761 §6.3, and what every Shopware dev setup uses — is treated
-# as remote and therefore required to be https. No setting reaches past it; it
-# needs the one-line SDK change accepting the reserved TLD.
+# Set UCP_PROFILE_URI when the shop is published somewhere the SERVER cannot
+# reach. A shop published at `<shop>.localhost:8088` through a host proxy
+# listens on :8000 inside its own container, so the published URI is
+# connection-refused there. Point it at the port the container itself serves:
 #
-# Then set UCP_PROFILE_URI, because the *server* fetches this URI and it is not
-# on the host's network. A shop published at `<shop>.localhost:8088` through a
-# host proxy listens on :8000 inside its own container, so the published URI is
-# connection-refused there and the fetch fails as an unlogged `internal` error.
-# Point it at the port the container itself serves, keeping the host the
-# agentAllowlist expects:
-#
-#   UCP_PROFILE_URI=http://<shop>.localhost:8000/.well-known/ucp
+#   UCP_PROFILE_URI=http://localhost:8000/mcp-evals-ucp-agent.json
 #
 # CI needs none of this: APP_URL is http://localhost:8000, which is both the
 # published URL and the one the server can reach.
-PROFILE_PATH = "/.well-known/ucp"
-AGENT_NAME = os.environ.get("UCP_AGENT_NAME", "shopware-mcp-evals")
+AGENT_PROFILE_PATH = "/mcp-evals-ucp-agent.json"
+AGENT_PROFILE_FILE = AGENT_PROFILE_PATH.lstrip("/")
+
+# Every shopping capability the Store suite exercises, as (name, spec document,
+# extends). The SDK negotiates on name, version and `extends`, so an agent that
+# leaves one out gets `capabilities_incompatible` on that operation. Mirrors
+# specShoppingCapabilities() in agentic-commerce's acceptance tests
+# (tests/acceptance/fixtures/UcpAgentProfileHost.ts), proven against SDK v1.
+SHOPPING_CAPABILITIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("dev.ucp.shopping.catalog.search", "catalog", ()),
+    ("dev.ucp.shopping.catalog.lookup", "catalog", ()),
+    ("dev.ucp.shopping.cart", "cart", ()),
+    ("dev.ucp.shopping.checkout", "checkout", ()),
+    ("dev.ucp.shopping.discount", "discount", ("dev.ucp.shopping.cart", "dev.ucp.shopping.checkout")),
+    ("dev.ucp.shopping.fulfillment", "fulfillment", ("dev.ucp.shopping.checkout",)),
+    ("dev.ucp.shopping.order", "order", ()),
+)
+
+# The handlers agentic-commerce advertises for Shopware's offline payment
+# methods. The journey pays with one of them, so an agent without them has
+# nothing to complete a checkout with.
+OFFLINE_PAYMENT_HANDLERS: tuple[str, ...] = (
+    "com.shopware.invoice",
+    "com.shopware.prepayment",
+    "com.shopware.cash_on_delivery",
+)
+
+
+def platform_profile(version: str) -> JsonObject:
+    """The eval agent's UCP platform profile at protocol `version`.
+
+    Valid against `profile.json#/$defs/platform_schema`: every capability and
+    payment handler carries `version`, `spec` and `schema`. No `keys`, because
+    no lane verifies signatures (`--signature-policy=off`), and `services` is
+    empty, which the platform schema allows.
+    """
+    capabilities: JsonObject = {}
+    for name, document, extends in SHOPPING_CAPABILITIES:
+        entry: JsonObject = {
+            "version": version,
+            "spec": f"https://ucp.dev/specification/{document}/",
+            "schema": f"https://ucp.dev/{version}/schemas/shopping/{document}.json",
+        }
+        if extends:
+            entry["extends"] = list(extends)
+        capabilities[name] = [entry]
+    handlers: JsonObject = {
+        handler: [
+            {
+                "id": handler,
+                "version": version,
+                "spec": f"https://developer.shopware.com/ucp/payment-handlers/{handler}",
+                "schema": f"https://developer.shopware.com/ucp/schemas/payment-handlers/{handler}.json",
+            }
+        ]
+        for handler in OFFLINE_PAYMENT_HANDLERS
+    }
+    return {"ucp": {"version": version, "services": {}, "capabilities": capabilities, "payment_handlers": handlers}}
+
+
+def platform_profile_gaps(document: object) -> list[str]:
+    """Where `document` falls short of a platform profile, by path. Empty when it does not.
+
+    Not a schema validator: it checks the members the business schema leaves
+    optional and the platform schema requires, which is how the shop's own
+    `/.well-known/ucp` fails when it is sent as the agent's profile.
+    """
+    ucp_block = as_object(as_object(document).get("ucp"))
+    if not ucp_block:
+        return ["$.ucp is missing"]
+    gaps: list[str] = []
+    for section in ("capabilities", "payment_handlers"):
+        for name, entries in as_object(ucp_block.get(section)).items():
+            for index, entry in enumerate(as_list(entries)):
+                missing = [key for key in ("version", "spec", "schema") if key not in as_object(entry)]
+                if missing:
+                    gaps.append(f"$.ucp.{section}.{name}.{index} lacks {', '.join(missing)}")
+    return gaps
+
+
+def shop_protocol_version(base_url: str) -> str:
+    """The UCP version the shop publishes in its own `/.well-known/ucp`.
+
+    The agent profile is written at the shop's version rather than a pinned one,
+    so a lane on another plugin branch negotiates without an edit here.
+    """
+    import requests
+
+    response = requests.get(f"{base_url.rstrip('/')}/.well-known/ucp", timeout=15)
+    response.raise_for_status()
+    version = as_object(as_object(cast(object, response.json())).get("ucp")).get("version")
+    if not isinstance(version, str) or not version:
+        raise ValueError(f"{base_url}/.well-known/ucp names no ucp.version")
+    return version
+
+
+def publish_profile(public_dir: Path, version: str) -> Path:
+    """Write the platform profile into the shop's document root, and return the file."""
+    target = public_dir / AGENT_PROFILE_FILE
+    target.write_text(json.dumps(platform_profile(version), indent=2) + "\n")
+    return target
+
+
+def profile_uri_for(base_url: str, profile_uri: str | None = None) -> str:
+    """The profile URI the server is asked to fetch: explicit, `UCP_PROFILE_URI`, or the published file."""
+    return profile_uri or os.environ.get("UCP_PROFILE_URI") or f"{base_url.rstrip('/')}{AGENT_PROFILE_PATH}"
 
 
 def is_ucp_tool(name: str) -> bool:
@@ -146,9 +255,13 @@ def agent_header(base_url: str, profile_uri: str | None = None) -> str:
     elsewhere, silently. `UCP_PROFILE_URI` is the override, and the failure now
     names itself — see the "could not be fetched" entry in eval/preflight.py's
     DIAGNOSES, which cost an afternoon to write.
+
+    The value is an RFC 8941 dictionary with the one `profile` member. It used
+    to lead with a bare `shopware-mcp-evals` token, which SDK 0.0.x's
+    /profile="([^"]+)"/ tolerated and SDK v1's dictionary parser refuses with
+    400 `invalid_profile_url`. The bare member satisfies both.
     """
-    uri = profile_uri or os.environ.get("UCP_PROFILE_URI") or f"{base_url.rstrip('/')}{PROFILE_PATH}"
-    return f'{AGENT_NAME} profile="{uri}"'
+    return f'profile="{profile_uri_for(base_url, profile_uri)}"'
 
 
 def call_headers(tool: str) -> dict[str, str]:
@@ -250,3 +363,35 @@ def seed_lane(call: ToolCall) -> dict[str, str]:
         "line_item_id": str(first_line.get("id") or ""),
         "checkout_id": str(checkout.get("id") or ""),
     }
+
+
+# ---------------------------------------------------------------------------
+# Publishing the agent profile
+# ---------------------------------------------------------------------------
+def main(argv: list[str] | None = None) -> int:
+    """Write the eval agent's platform profile into a shop's `public/` directory.
+
+    The version comes from the shop's own `/.well-known/ucp` unless `--version`
+    names one, so the profile follows whichever plugin branch the lane runs.
+    """
+    parser = argparse.ArgumentParser(
+        prog="python -m ucp", description=main.__doc__.splitlines()[0] if main.__doc__ else None
+    )
+    parser.add_argument("--public-dir", type=Path, required=True, help="the shop's document root, e.g. shopware/public")
+    parser.add_argument("--shop-url", help="where to read the shop's UCP version (default: SW_BASE_URL)")
+    parser.add_argument("--version", help="UCP protocol version to publish at, instead of reading the shop's")
+    args = parser.parse_args(argv)
+
+    version = cast(str | None, args.version)
+    if not version:
+        shop_url = cast(str | None, args.shop_url) or os.environ.get("SW_BASE_URL", "")
+        if not shop_url:
+            parser.error("--shop-url or SW_BASE_URL is required to read the shop's UCP version")
+        version = shop_protocol_version(shop_url)
+    target = publish_profile(cast(Path, args.public_dir), version)
+    print(f"Wrote the UCP agent profile (version {version}) to {target}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

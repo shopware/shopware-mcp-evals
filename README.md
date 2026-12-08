@@ -812,7 +812,15 @@ Three things about a local lane, each of which cost a debugging session:
 - **The UCP profile URI is fetched by the *server*.** It must name a host:port
   the server can reach, which a host-mapped port is not: a shop published on
   `:8088` through a proxy listens on `:8000` inside its own container. Set
-  `UCP_PROFILE_URI` accordingly.
+  `UCP_PROFILE_URI` accordingly, e.g.
+  `http://localhost:8000/mcp-evals-ucp-agent.json`.
+- **The profile is the suite's own, not the shop's.** UCP SDK v1 validates the
+  fetched document as a *platform* profile, and the shop's `/.well-known/ucp`
+  is a business profile that fails it with `422 profile_malformed` (its offline
+  payment handlers carry no `schema`). `python -m ucp --public-dir
+  <shopware>/public` writes the agent profile into the shop's document root at
+  the shop's UCP version; `trunk-lane.sh` does it when `SHOPWARE_PUBLIC_DIR` is
+  set, setup-lane always does.
 - **The journey commits.** Never point `--allow-mutations` at a shop you care
   about.
 
