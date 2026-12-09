@@ -108,7 +108,7 @@ sequenceDiagram
   Shopware at the pinned `shopware.sha` and checks the plugin repos out at their **default branch**, so
   plugin churn can turn a run red without a change here — except
   `agentic-commerce`, which is checked out at `feature/sdk-v1` (with
-  ucp-php-sdk `1.0.0-beta11`) until that branch merges, because the Store suite
+  ucp-php-sdk `1.0.0-beta12`) until that branch merges, because the Store suite
   speaks its tool shape and no longer main's. Both fallbacks sit in setup-lane
   and go when it merges; `agentic_commerce_ref` / `ucp_sdk_ref` override them.
   The lane cannot be shared between jobs: it is a live MySQL plus a daemonised
@@ -256,7 +256,7 @@ Store suite. In order of when they fire:
 | `signaturePolicy` | `Missing signature headers` | defaults to `strict`; `ucp:config:set --signature-policy=log` on a throwaway lane. The suite signs every Store request (`ucp_signing.py`), but `log` is the one policy both halves pass under: `off` skips verification, so the signed customer's order read is refused, and `strict` refuses the unsigned guest's whole journey |
 | `agentAllowlist` | `Agent profile host is not allowed` | falls back to the sales-channel domains; `--agent-allowlist=<host>` |
 | `platformAllowlist` | `Platform profile host is not allowed` | falls back to the **host of the incoming request**; `--platform-allowlist=<host>` |
-| plain http | `Plain http is only allowed when profile fetching development mode is enabled` | set `ucp_sdk.profile_fetching_development_mode: true` in `config/packages/`. The `SWAG_AGENTIC_COMMERCE_UCP_PROFILE_FETCHING_DEVELOPMENT_MODE` env var works only if it reaches the process serving the request — the daemonized server, the CLI and the runner are three different environments, so `.env.local` is not enough. `isLocalHost()` accepts `localhost`, `127.0.0.1`, `::1` and `.localhost` subdomains. |
+| plain http | `Plain http is only allowed when profile fetching development mode is enabled` | set `ucp_sdk.discovery.development_mode: true` in `config/packages/` (SDK v1; the pre-v1 root key `profile_fetching_development_mode` is now an unrecognized option that breaks the container). The `SWAG_AGENTIC_COMMERCE_UCP_PROFILE_FETCHING_DEVELOPMENT_MODE` env var works only if it reaches the process serving the request — the daemonized server, the CLI and the runner are three different environments, so `.env.local` is not enough. `isLocalHost()` accepts `localhost`, `127.0.0.1`, `::1` and `.localhost` subdomains. |
 | platform profile | `422 profile_malformed`: `The platform profile violates the UCP profile schema.` | SDK v1 validates the fetched profile against `platform_schema`, which requires `spec` **and** `schema` on every payment handler. The shop's `/.well-known/ucp` is a business profile and omits `schema`, so it cannot stand in for the agent's. `python -m ucp --public-dir <shopware>/public` publishes the suite's own as `/mcp-evals-ucp-agent.json` (setup-lane does), and `UCP-Agent` must be a bare `profile="<url>"` — a leading token is `400 invalid_profile_url` on SDK v1. |
 
 ### Exposure lives in the plugin's own table, not `system_config`

@@ -76,7 +76,7 @@ on:
         required: false
         default: ''
       ucp_sdk_ref:
-        description: 'ucp-php-sdk Composer constraint, e.g. 1.0.0-beta11 or >=0.0.5 <0.1.0. Default: 1.0.0-beta11, what agentic-commerce feature/sdk-v1 (the default plugin ref until it merges) requires exactly; it has to match the plugin ref in use. Use a RANGE, not a caret, for 0.0.x: Composer pins the patch there, so ^0.0.5 excludes 0.0.6. No longer a git ref — the SDK comes from Packagist.'
+        description: 'ucp-php-sdk Composer constraint, e.g. 1.0.0-beta12 or >=0.0.5 <0.1.0. Default: 1.0.0-beta12, what agentic-commerce feature/sdk-v1 (the default plugin ref until it merges) requires exactly; it has to match the plugin ref in use. Use a RANGE, not a caret, for 0.0.x: Composer pins the patch there, so ^0.0.5 excludes 0.0.6. No longer a git ref — the SDK comes from Packagist.'
         required: false
         default: ''
       run_store:

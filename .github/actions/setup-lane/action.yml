@@ -304,7 +304,7 @@ runs:
       with:
         repository: shopware/agentic-commerce
         # `feature/sdk-v1` until it merges: the Store suite is written against
-        # that branch's tool shape (ucp-php-sdk 1.0.0-beta11, UCP 2026-08-25:
+        # that branch's tool shape (ucp-php-sdk 1.0.0-beta12, UCP 2026-08-25:
         # `meta` plus a body object on every tool, get_product, no apply_discount,
         # no dryRun on complete_checkout) and no longer speaks main's. Drop the
         # fallback, and the SDK constraint's below, once sdk-v1 is merged; an
@@ -353,9 +353,9 @@ runs:
         #
         # The default tracks the plugin's own requirement, and is not free to lag
         # behind it: anything else is unsatisfiable alongside it. `feature/sdk-v1`
-        # (checked out above by default) pins exactly 1.0.0-beta11. Back to a
+        # (checked out above by default) pins exactly 1.0.0-beta12. Back to a
         # range once sdk-v1 is merged and the plugin declares one.
-        UCP_SDK_CONSTRAINT: ${{ github.event.inputs.ucp_sdk_ref || '1.0.0-beta11' }}
+        UCP_SDK_CONSTRAINT: ${{ github.event.inputs.ucp_sdk_ref || '1.0.0-beta12' }}
         SESSION_STORE: ${{ inputs.session_store }}
         REDIS_URL: ${{ inputs.redis_url }}
         FEATURE_FLAGS: ${{ inputs.feature_flags }}
@@ -430,17 +430,13 @@ runs:
         if [ "${STORE_PLUGIN_OK}" = "true" ]; then
           SDK_VERSION=$(composer show ucp-php-sdk/core --no-interaction 2>/dev/null \
             | sed -n 's/^versions *: *\**//p' | head -1)
-          # The message says what the version RULES OUT, not what it proves. It
-          # used to read "a store failure reported as `internal` is therefore NOT
-          # the profile fetch", which overreached: APP_ENV=test produced
-          # `internal` too, from StaticAgentProfileFetcher, and that inference
-          # invited the wrong conclusion for several runs.
-          if [ -f vendor/ucp-php-sdk/core/src/Exception/AgentProfileException.php ]; then
-            if [ "${ANNOUNCE}" = "true" ]; then
-              echo "::notice::ucp-php-sdk ${SDK_VERSION:-unknown} installed, AgentProfileException present (#108). A profile-fetch failure will be typed and answered 424 rather than flattened to 500 — but \`internal\` has other causes (APP_ENV=test wires a profile-fetcher test double), so this rules one out, it does not identify the fault."
-            fi
-          else
-            echo "::warning::ucp-php-sdk ${SDK_VERSION:-unknown} has no AgentProfileException, so #107/#108 are MISSING and a profile-fetch failure will report a bare \`internal\`. Most likely the requested constraint resolved below 0.0.3 — check the \`composer require\` resolver output earlier in this step."
+          # SDK v1 has no AgentProfileException: a failed profile fetch is a
+          # typed UCP error code (profile_unreachable, profile_malformed, …) on
+          # every version this lane installs, so there is nothing left to probe.
+          # The version is still worth one line, because the constraint is a
+          # pre-release and Composer may resolve something else.
+          if [ "${ANNOUNCE}" = "true" ]; then
+            echo "::notice::ucp-php-sdk ${SDK_VERSION:-unknown} installed."
           fi
         fi
 
@@ -485,17 +481,17 @@ runs:
           # the correction. `.env.local` only reaches a process that reads it, and
           # the CLI, this shell and the daemonized web server are three different
           # environments — so the flag is also set as
-          # `ucp_sdk.profile_fetching_development_mode` in config/packages further
+          # `ucp_sdk.discovery.development_mode` in config/packages further
           # down, which is compiled into the container and applies to all of them.
           # That config key is what actually fixed it.
           echo 'SWAG_AGENTIC_COMMERCE_UCP_PROFILE_FETCHING_DEVELOPMENT_MODE=1' >> .env.local
         fi
 
-        # Set profile_fetching_development_mode in the ucp_sdk CONFIG, not only as
+        # Set discovery.development_mode in the ucp_sdk CONFIG, not only as
         # an environment variable.
         #
         # The plugin's services.php declares it as
-        #   'profile_fetching_development_mode' =>
+        #   'discovery' => ['development_mode' =>
         #     env('bool:default:defaults_bool_false:SWAG_AGENTIC_COMMERCE_UCP_PROFILE_FETCHING_DEVELOPMENT_MODE')
         # so the value depends on that variable reaching the process that serves
         # the request — and the daemonized server, the CLI and the runner are three
@@ -533,10 +529,15 @@ runs:
         #    enabled."
         # There is no way around it for a loopback lane — the check exists to stop
         # a production shop trusting an unencrypted profile, which is correct.
+        #
+        # SDK v1 moved the option from the root (profile_fetching_development_mode)
+        # to discovery.development_mode; the root key is now an unrecognized option
+        # and fails the container compile.
         ucp_sdk:
-            profile_fetching_development_mode: true
+            discovery:
+                development_mode: true
         YAML
-          echo "Wrote config/packages/zzz-mcp-evals-ucp.yaml (ucp_sdk.profile_fetching_development_mode: true)"
+          echo "Wrote config/packages/zzz-mcp-evals-ucp.yaml (ucp_sdk.discovery.development_mode: true)"
         else
           # Belt and braces: a previous run on a cached lane may have left one.
           rm -f config/packages/zzz-mcp-evals-ucp.yaml
