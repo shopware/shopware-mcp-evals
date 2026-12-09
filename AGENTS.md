@@ -427,6 +427,15 @@ python -m functional.runner --endpoint store --allow-mutations
 # per-fixture differences from them are the point.
 .venv/bin/python3 -m eval.runner --provider gemini --category unambiguous
 
+# Through your logged-in Claude Code CLI (no API key; bills your subscription).
+# Measures Claude Code as an MCP client, its own tool loading included, so it is
+# local and advisory: never gated, never compared with the arms above. Claude
+# Code talks to eval/claude_code_proxy.py, which forwards a call only the way the
+# runner would (dryRun forced, unsafe tools not executed) and logs it; grading
+# replays that log through the runner's own _handle_answering_call and settle.
+# Per-fixture transcripts and logs: results/claude-code-<ts>/<fixture-id>/.
+.venv/bin/python3 -m eval.claude_code --id entity_search_orders --model haiku
+
 # Unit tests (offline, no server) — reporting, runner logic, throttle retry
 .venv/bin/python3 -m pytest tests -q
 .venv/bin/python3 -m pytest tests -q --cov   # enforces the 90% branch-coverage floor
@@ -631,6 +640,7 @@ the `Mcp-Session-Id` response header scopes toolset enablement.
 | `eval/fixtures_store.yaml` | Store API / UCP buyer-journey fixtures |
 | `eval/fixtures.yaml` | Natural language prompts mapped to expected tool names |
 | `eval/runner.py` | Discovery-mode LLM eval: finds the tool, executes it, asserts the result, allows recovery |
+| `eval/claude_code.py` / `eval/claude_code_proxy.py` | The same fixtures through the local `claude -p`, advisory. The proxy is the safety boundary (Claude Code runs its own loop, so it must never reach the shop directly); the driver grades from the proxy's log with the runner's code. `not_loaded` on a record: tools the model called before Claude Code had loaded them, refused client-side and not graded |
 | `eval/scoring.py` | Results → counts, rates and the gate verdict. Pure, and what the gate is decided by |
 | `toolclass.py` | **Read before touching execution.** May a tool be called, and how to make it safe (read-only / dry-runnable / unsafe / unclassified) |
 | `ucp.py` | Everything specific to the optional `agentic-commerce` plugin — its tool classification and the `UCP-Agent` header. Isolated so the plugin can be dropped by deleting this file and `ucp_signing.py`; `toolclass.py` merges it in. `shopware-store-api-context` is core and deliberately stays out of it |

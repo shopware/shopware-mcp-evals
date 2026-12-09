@@ -68,6 +68,7 @@ from eval.result_schema import (
     FixtureResult,
     GateVerdict,
     JsonObject,
+    McpResponse,
     MetaCall,
     ModeBlock,
     PromptInventory,
@@ -856,8 +857,16 @@ def run_fixture_discovery(
         if not st.attempted_tools:
             st.fail_reason = "step_cap"
 
-    latency = round(time.time() - t0, 2)
+    return settle(st, fixture, round(time.time() - t0, 2))
 
+
+def settle(st: DiscoveryState, fixture: Fixture, latency: float) -> FixtureResult:
+    """The verdict on a finished run, and its record.
+
+    Apart from the loop because it is not the only producer of a finished
+    DiscoveryState: eval/claude_code.py replays the calls Claude Code made into
+    one, and has to reach its verdict by exactly this rule.
+    """
     if is_negative(fixture) or st.execution is None:
         # Nothing was executed, so the old rule is the only one available: a
         # negative fixture passes by declining, and a fixture whose model never
@@ -886,11 +895,15 @@ def _handle_answering_call(
     session_id: str,
     endpoint: Endpoint,
     tool_results: list[tuple[str, str]],
+    call_tool: Callable[[str, JsonObject], McpResponse] | None = None,
 ) -> bool:
     """One answering (non-meta) call. Mutates `st` and returns whether the loop
     should stop — an unsafe tool or a correct-and-passing call both end the run,
     while a wrong or badly-called tool hands the server's words back and lets the
     model recover, so the caller continues.
+
+    `call_tool` replaces the live call with a reply already obtained, which is
+    how eval/claude_code.py grades calls its proxy made on Claude Code's behalf.
     """
     correct = call["name"] in terminal_tools
     if st.selected_tool is None:
@@ -925,7 +938,8 @@ def _handle_answering_call(
         st.stop = True
         return True
 
-    outcome = read_result(mcp_call(session_id, call["name"], args, endpoint=endpoint))
+    reply = call_tool(call["name"], args) if call_tool else mcp_call(session_id, call["name"], args, endpoint=endpoint)
+    outcome = read_result(reply)
     result_text = outcome.text
     st.payload_bytes += len(result_text.encode("utf-8"))
     st.structured_bytes += structured_bytes(outcome)

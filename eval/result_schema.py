@@ -93,6 +93,9 @@ class FixtureResult(TypedDict, total=False):
     offloaded: bool
     surface_tokens: int
     surface_tokens_peak: int
+    # eval/claude_code.py only: tools the model called before Claude Code had
+    # loaded them, refused by the client and never sent to the server. Not graded.
+    not_loaded: list[str]
 
     notes: str
 
