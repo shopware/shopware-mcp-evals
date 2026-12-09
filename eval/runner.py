@@ -140,6 +140,11 @@ OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 # provisioning an API key. Its catalogue has no Anthropic models.
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 GITHUB_MODELS_BASE_URL = "https://models.github.ai/inference"
+# Gemini: Google's OpenAI-compatible endpoint, so the same adapter and turn
+# function as openai/github. A second vendor next to OpenAI, whose two arms
+# otherwise share one vendor's function-calling habits.
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
 # LM Studio: an OpenAI-compatible server on the developer's own machine. Same
 # adapter and the same turn function as `openai` and `github` — only the base URL
@@ -358,6 +363,24 @@ _OUTPUT_CAP_PARAM: dict[str, str] = {}
 _REASONING_OFF: set[str] = set()
 
 
+def _echoed_tool_call(call: _OpenAIToolCall) -> JsonObject:
+    """A tool call as it goes back to the provider in the next request.
+
+    Gemini 3 hands each call an `extra_content.google.thought_signature` and
+    refuses the follow-up with HTTP 400 ("Function call is missing a
+    thought_signature") unless it comes back unchanged. Other providers send no
+    `extra_content`, so for them nothing is added.
+    """
+    echoed: JsonObject = {
+        "id": call.id,
+        "type": "function",
+        "function": {"name": call.function.name, "arguments": call.function.arguments},
+    }
+    if extra := as_object(_sdk_attr(call, "extra_content")):
+        echoed["extra_content"] = extra
+    return echoed
+
+
 def openai_turn(
     client: object,
     model: str,
@@ -399,14 +422,7 @@ def openai_turn(
 
     assistant_message: JsonObject = {"role": "assistant", "content": msg.content}
     if msg.tool_calls:
-        assistant_message["tool_calls"] = [
-            {
-                "id": c.id,
-                "type": "function",
-                "function": {"name": c.function.name, "arguments": c.function.arguments},
-            }
-            for c in msg.tool_calls
-        ]
+        assistant_message["tool_calls"] = [_echoed_tool_call(c) for c in msg.tool_calls]
     # OpenAI's `prompt_tokens` INCLUDES the cached prefix, so the full-price
     # bucket is the difference — the opposite of Anthropic above, where
     # `input_tokens` already excludes it. OpenAI caches prompts automatically
@@ -993,6 +1009,12 @@ def github_client(key: str) -> object:
     return OpenAI(api_key=key, base_url=GITHUB_MODELS_BASE_URL)
 
 
+def gemini_client(key: str) -> object:
+    from openai import OpenAI
+
+    return OpenAI(api_key=key, base_url=GEMINI_BASE_URL)
+
+
 def lmstudio_client(key: str) -> object:
     from openai import OpenAI
 
@@ -1114,6 +1136,16 @@ PROVIDERS: dict[str, Provider] = {
         tools_attr="tools_for_openai",
         turn_attr="openai_turn",
         client_attr="github_client",
+    ),
+    # Advisory, local or dispatched by hand: not wired into a CI gate.
+    "gemini": Provider(
+        name="gemini",
+        default_model="gemini-3.8-flash",
+        credential_env="GEMINI_API_KEY",
+        system_as_param=False,
+        tools_attr="tools_for_openai",
+        turn_attr="openai_turn",
+        client_attr="gemini_client",
     ),
     # A local OpenAI-compatible server for validating the harness for free before
     # CI. Its model is resolved at runtime (see lmstudio_model): the server serves

@@ -89,3 +89,31 @@ def test_openai_cache_writes_get_their_own_bucket() -> None:
     turn = E.openai_turn(client_returning(openai_response(2413, written=2410), "openai"), "m", None, [], [])
 
     assert turn["tokens"] == {"input": 3, "cached_input": 0, "output": 5, "cache_write": 2410}
+
+
+def _tool_call_response(**extra: object) -> SimpleNamespace:
+    call = SimpleNamespace(id="c1", function=SimpleNamespace(name="t", arguments="{}"), **extra)
+    msg = SimpleNamespace(content=None, tool_calls=[call])
+    usage = SimpleNamespace(prompt_tokens=10, completion_tokens=5)
+    return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason="tool_calls")], usage=usage)
+
+
+def test_gemini_thought_signatures_go_back_with_their_tool_call() -> None:
+    """Gemini 3 refuses the next request with HTTP 400 when a call comes back
+    without the signature it was given."""
+    E._OUTPUT_CAP_PARAM.clear()
+    extra = {"google": {"thought_signature": "sig"}}
+    turn = E.openai_turn(client_returning(_tool_call_response(extra_content=extra), "openai"), "m", None, [], [])
+
+    assert turn["assistant_message"]["tool_calls"] == [
+        {"id": "c1", "type": "function", "function": {"name": "t", "arguments": "{}"}, "extra_content": extra}
+    ]
+
+
+def test_a_tool_call_without_extra_content_goes_back_without_it() -> None:
+    E._OUTPUT_CAP_PARAM.clear()
+    turn = E.openai_turn(client_returning(_tool_call_response(), "openai"), "m", None, [], [])
+
+    assert turn["assistant_message"]["tool_calls"] == [
+        {"id": "c1", "type": "function", "function": {"name": "t", "arguments": "{}"}}
+    ]

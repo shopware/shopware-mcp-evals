@@ -281,6 +281,25 @@ def test_owned_context_prompts_pass_a_ci_run_silently(
     assert "no owner reaches" not in capsys.readouterr().out
 
 
+def test_gemini_provider_points_at_googles_openai_compatible_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: JsonObject = {}
+
+    class FakeOpenAI:
+        def __init__(self, **kw: object) -> None:
+            captured.update(kw)
+
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=FakeOpenAI))
+
+    E.build_client("gemini", ("GEMINI_API_KEY", "AIza_x"))
+
+    assert captured == {"api_key": "AIza_x", "base_url": E.GEMINI_BASE_URL}
+
+
+def test_gemini_carries_the_context_prompt_as_a_system_message() -> None:
+    """Every OpenAI-compatible provider does; only Anthropic takes it as a parameter."""
+    assert E.PROVIDERS["gemini"].system_as_param is False
+
+
 def test_lmstudio_points_at_the_local_server(monkeypatch: pytest.MonkeyPatch) -> None:
     """Same adapter and turn function as openai/github — only the base URL and
     credential differ, which is the pattern the github provider already proved."""

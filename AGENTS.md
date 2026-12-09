@@ -422,6 +422,11 @@ python -m functional.runner --endpoint store --allow-mutations
 # A local model. Reads /v1/models to record which one actually answered.
 .venv/bin/python3 -m eval.runner --provider lmstudio --discovery-concurrency 1
 
+# A second vendor next to OpenAI (Google's OpenAI-compatible endpoint, GEMINI_API_KEY).
+# Advisory and local: its rate is not comparable with the gated arms, its
+# per-fixture differences from them are the point.
+.venv/bin/python3 -m eval.runner --provider gemini --category unambiguous
+
 # Unit tests (offline, no server) — reporting, runner logic, throttle retry
 .venv/bin/python3 -m pytest tests -q
 .venv/bin/python3 -m pytest tests -q --cov   # enforces the 90% branch-coverage floor

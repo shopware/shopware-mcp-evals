@@ -93,6 +93,15 @@ models:
     output: 0.0
     cached_input: 0.0
 
+  # PROVIDER_DEFAULTS["gemini"]. Paid tier, Standard, from
+  # https://aistudio.google.com/docs/pricing (read 2026-12-09). Until 2026-12-31
+  # Google charges half (0.75 / 3.75 / 0.075); this is the rate from 2027-01-01,
+  # so a December run overstates its cost twofold rather than understating it later.
+  gemini-3.8-flash:
+    input: 1.50
+    output: 7.50
+    cached_input: 0.15
+
   # A model running on the developer's own machine via LM Studio. Genuinely
   # free, so 0.0 is the true rate and not a placeholder — the run renders
   # $0.00 rather than "unpriced", which is the honest reading.
