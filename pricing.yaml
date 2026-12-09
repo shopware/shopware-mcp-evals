@@ -62,18 +62,25 @@ models:
 
   # PROVIDER_DEFAULTS["anthropic"].
   #
-  # Checked 2026-09-02 against Anthropic's published per-model rates: $3.00 in,
-  # $15.00 out. The launch promotion ($2.00/$10.00) ran to 2026-08-31 and has
-  # expired, so the standard rate is the right one to carry. cached_input is
-  # the 0.1x cache-read rate.
+  # Checked 2026-12-09 against platform.claude.com/docs/en/about-claude/pricing:
+  # $2.00 in, $10.00 out, cache hits $0.20. The launch price that ran to
+  # 2026-08-31 "is now the standard price"; an earlier note here took it as
+  # expired and carried $3.00/$15.00. cache_write is the 5-minute rate.
   claude-sonnet-5:
-    input: 3.00
-    output: 15.00
-    cached_input: 0.30
+    input: 2.00
+    output: 10.00
+    cached_input: 0.20
+    cache_write: 2.50
+
+  # The current Sonnet, same page and date. Cache hits are half Sonnet 5's.
+  claude-sonnet-5-5:
+    input: 2.00
+    output: 10.00
+    cached_input: 0.10
+    cache_write: 2.50
 
   # The previous default, kept because `--model claude-sonnet-4-6` still
   # resolves and an unpriced model renders "unpriced" rather than failing.
-  # Same rates as its successor.
   claude-sonnet-4-6:
     input: 3.00
     output: 15.00
