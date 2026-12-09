@@ -552,7 +552,9 @@ def run(args: argparse.Namespace) -> int:
         cast(str | None, args.category),
         cast(str | None, args.id),
     )
-    ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    # Microseconds: several runs started in the same second (one per fixture, in
+    # parallel) otherwise shared a run dir and overwrote each other's report.
+    ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
     run_dir = BASE / "results" / f"claude-code-{ts}"
     run_dir.mkdir(parents=True, exist_ok=True)
 
