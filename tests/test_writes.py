@@ -14,7 +14,7 @@ import pytest
 
 from eval.result_schema import JsonObject, McpResponse, as_object
 from functional import writes as W
-from functional.known_failures import KNOWN_FAILURES, match
+from functional.known_failures import match
 from functional.reporting import Reporter
 from mcp_client import Endpoint, admin_endpoint
 from mcp_result import ToolError, ToolOutcome
@@ -46,12 +46,12 @@ AVAILABLE = [
     {"actionName": "cancel", "toStateName": "cancelled"},
     {"actionName": "process", "toStateName": "in_progress"},
 ]
-# What the lane suggests (c02503201c8); tax_rate is the known failure.
+# What the lane suggests (9e06173f579).
 SUGGESTIONS = {
     "manufacturer": "product_manufacturer",
     "products": "product",
     "product_categry": "product_category",
-    "tax_rate": "tax_rule",
+    "tax_rate": "tax",
 }
 
 
@@ -104,7 +104,9 @@ def lane_answer(tool: str, args: JsonObject) -> ToolOutcome:
     if mode == "update" and payload.get("id") == W.PHANTOM:
         return err("invalid_arguments", 'Nothing was written, mode "update" does not match the stored data')
     if "rate" in payload:
-        return err("unknown_field", 'record 0, /rate: Unknown field "rate" on "tax". Did you mean "name"?', "name")
+        return err(
+            "unknown_field", 'record 0, /rate: Unknown field "rate" on "tax". Did you mean "taxRate"?', "taxRate"
+        )
     if "stok" in payload:
         return err("unknown_field", 'record 0, /stok: Unknown field "stok" on "product". Did you mean "stock"?')
     if "manufacturer" in payload:
@@ -161,43 +163,13 @@ def run(
 
 
 UNKNOWN_LABELS = {case.label for case in W.UNKNOWN_ENTITIES}
-# Fixed upstream, not deployed: both fail as known failures on the lane.
-KNOWN = {'unknown entity "tax_rate": every entity tool suggests tax', W.RATE_FIELD}
 
 
-def test_everything_passes_on_the_lane_but_the_known_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_everything_passes_on_the_lane(monkeypatch: pytest.MonkeyPatch) -> None:
     results = run(monkeypatch)
 
-    assert {label for label, (status, _) in results.items() if status != "pass"} == KNOWN
-    for label in KNOWN:
-        assert match(label, results[label][1]) is not None, label
+    assert {label for label, (status, _) in results.items() if status != "pass"} == set()
     assert set(results) == {*W.UPSERT_LABELS, W.STORED_VALUES, *UNKNOWN_LABELS, W.RATE_FIELD, W.SAME_RECORD, W.MIXED}
-
-
-def test_the_known_failures_name_these_checks() -> None:
-    labels = {entry.label for entry in KNOWN_FAILURES}
-    assert labels >= KNOWN
-    assert labels & UNKNOWN_LABELS == {'unknown entity "tax_rate": every entity tool suggests tax'}
-
-
-def test_the_upstream_fix_passes_and_is_reported_as_recovered(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Once deployed, both known failures pass and the reporter flags their entries."""
-
-    def fixed(tool: str, args: JsonObject) -> ToolOutcome:
-        if entity_of(tool, args) == "tax_rate":
-            return err("invalid_arguments", 'Entity "tax_rate" not found.', "tax")
-        if tool == W.UPSERT and "rate" in str(args["payload"]):
-            return err("unknown_field", "record 0, /rate", "taxRate")
-        return lane_answer(tool, args)
-
-    results = run(monkeypatch, fixed)
-
-    assert {status for status, _ in results.values()} == {"pass"}
-    rep = Reporter("x", color=False)
-    for label in sorted(KNOWN):
-        rep.check_pass(label)
-    assert sorted(label for label, _ in rep.recovered) == sorted(KNOWN)
-    assert rep.exit_code == 0
 
 
 def test_every_entity_tool_is_asked_about_every_unknown_entity(monkeypatch: pytest.MonkeyPatch) -> None:

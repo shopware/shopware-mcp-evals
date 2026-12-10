@@ -48,32 +48,7 @@ class KnownFailure:
         return f"Known: {self.issue} ({self.url}), waiting for {self.waiting_for}. {self.why}"
 
 
-KNOWN_FAILURES: tuple[KnownFailure, ...] = (
-    KnownFailure(
-        # functional/writes.py UNKNOWN_ENTITIES, the tax_rate case.
-        label='unknown entity "tax_rate": every entity tool suggests tax',
-        error='suggests "tax_rule"',
-        issue="shopware/shopware#23700",
-        url="https://github.com/shopware/shopware/pull/23700",
-        waiting_for="feat/mcp-reject-unknown-fields to be deployed on the lane",
-        why=(
-            "Fixed upstream on feat/mcp-reject-unknown-fields, not deployed yet. The typo rule picks "
-            "tax_rule, a country-specific override, where a merchant's tax rate is the taxRate of tax."
-        ),
-    ),
-    KnownFailure(
-        # functional/writes.py RATE_FIELD.
-        label='entity-upsert suggests taxRate for field "rate" on tax',
-        error='suggests "name"',
-        issue="shopware/shopware#23700",
-        url="https://github.com/shopware/shopware/pull/23700",
-        waiting_for="feat/mcp-reject-unknown-fields to be deployed on the lane",
-        why=(
-            "Fixed upstream on feat/mcp-reject-unknown-fields, not deployed yet. The field suggester "
-            'answers "name", a field the same record already sets.'
-        ),
-    ),
-)
+KNOWN_FAILURES: tuple[KnownFailure, ...] = ()
 
 
 def match(label: str, error: str, known: tuple[KnownFailure, ...] = KNOWN_FAILURES) -> KnownFailure | None:
