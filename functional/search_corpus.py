@@ -17,7 +17,7 @@ tool of the trunk lane. Do not reword a query to make it pass.
 A change that trades queries has to move them in and out of `MISSES`, so the
 trade shows in its diff.
 
-On integration/mcp-iteration-5 (91ef841d1cd) the lane passes 58 of 63;
+On integration/mcp-iteration-5 (9e06173f579) the lane passes 59 of 64;
 trunk's scorer passes 49 of the same queries offline.
 """
 
@@ -55,10 +55,13 @@ CORPUS: tuple[Query, ...] = (
     Query("list manufacturers", SEARCH_ENTITIES),
     Query("get product by id", "shopware-entity-read"),
     Query("read an order by its id", "shopware-entity-read"),
+    Query("fetch a product by ID", "shopware-entity-read"),
     Query("update product stock", UPSERT),
     Query("change the price of a product", UPSERT),
     Query("rename a category", UPSERT),
     Query("deactivate a product", UPSERT),
+    # Maintenance mode is the sales_channel.maintenance field, not a system_config key.
+    Query("enable maintenance mode", UPSERT),
     Query("create a new category", UPSERT),
     Query("add a new customer", UPSERT),
     Query("update product description", UPSERT),
@@ -81,7 +84,6 @@ CORPUS: tuple[Query, ...] = (
     Query("read shop configuration", "shopware-system-config-read"),
     Query("what is the shop name setting", "shopware-system-config-read"),
     Query("change a system setting", "shopware-system-config-write"),
-    Query("enable maintenance mode", "shopware-system-config-write"),
     Query("change the theme primary color", "shopware-theme-config"),
     Query("update the shop logo", "shopware-theme-config"),
     Query("report a bug in the mcp server", "shopware-mcp-feedback"),
