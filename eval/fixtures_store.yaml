@@ -132,16 +132,24 @@ fixtures:
 
   - id: cart_create
     category: unambiguous
-    prompt: "Start a brand new shopping cart for me."
+    prompt: "Start a brand new shopping cart for me with product {product_id} in it."
     expected_tool: create_cart
     expected_toolset: ucp
+    notes: >
+      Names a product because UCP v1 has no empty cart: the SDK's
+      CartCreateCommand rejects a create without line items ("A cart needs at
+      least one line item."), and the client only sees "An internal error
+      occurred." The old prompt asked for an empty cart, so the model picked
+      the right tool and the run still failed on the server.
 
   - id: cart_create_start_shopping
     category: unambiguous
-    prompt: "I'd like to start shopping — open a basket for me."
+    prompt: "I'd like to start shopping. Open a basket for me with product {product_id}."
     expected_tool: create_cart
     expected_toolset: ucp
-    notes: '"Basket" rather than "cart" — vocabulary coverage.'
+    notes: >
+      "Basket" rather than "cart": vocabulary coverage. Names a product for
+      the same reason as cart_create: UCP v1 does not create an empty cart.
 
   - id: chain_cart_create_then_add
     category: chain

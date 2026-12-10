@@ -218,14 +218,34 @@ fixtures:
     expected_tool: shopware-system-config-read
     expected_toolset: system-config
 
-  - id: system_config_read_maintenance
+  - id: sales_channel_read_maintenance
     category: unambiguous
     prompt: "Is maintenance mode currently switched on?"
+    expected_tool: shopware-entity-search
+    acceptable_tools: [shopware-entity-read]
+    expected_toolset: entity
+    notes: >
+      Real-user phrasing with no field name and no tool vocabulary. The model
+      has to know that maintenance mode is a per-channel flag, the
+      sales_channel.maintenance field (SalesChannelDefinition), and not a
+      system_config key. No channel is named, so searching sales_channel is
+      the expected path; a read is fine when the model already has an id.
+
+      This fixture used to be system_config_read_maintenance and expected
+      shopware-system-config-read. That was the fixture's error: core has no
+      maintenance switch in system_config, only the maintenance page layout
+      (core.basicInformation.maintenancePage).
+
+  - id: system_config_read_owner_email
+    category: unambiguous
+    prompt: "Which email address is set as the shop owner's address?"
     expected_tool: shopware-system-config-read
     expected_toolset: system-config
     notes: >
-      Real-user phrasing with no config key and no tool vocabulary — the model
-      has to know maintenance mode lives in system_config.
+      Real-user phrasing with no config key and no tool vocabulary. The model
+      has to know the owner's address is a shop setting
+      (core.basicInformation.email). Takes over this role from the old
+      system_config_read_maintenance, which pointed at the wrong store.
 
   - id: system_config_write
     category: unambiguous
@@ -233,12 +253,24 @@ fixtures:
     expected_tool: shopware-system-config-write
     expected_toolset: system-config
 
-  - id: system_config_write_maintenance
+  - id: system_config_write_owner_email
     category: unambiguous
-    prompt: "Switch the shop into maintenance mode."
+    prompt: "Change the shop owner's email address to owner@example.com."
     expected_tool: shopware-system-config-write
     expected_toolset: system-config
-    notes: Intent-only phrasing, no key given — the write counterpart of system_config_read_maintenance.
+    notes: Intent-only phrasing, no key given. The write counterpart of system_config_read_owner_email.
+
+  - id: sales_channel_write_maintenance
+    category: unambiguous
+    prompt: "Switch sales channel {sales_channel_id} into maintenance mode."
+    expected_tool: shopware-entity-upsert
+    expected_toolset: entity
+    notes: >
+      Intent-only phrasing with no field name. The write counterpart of
+      sales_channel_read_maintenance: maintenance is sales_channel.maintenance,
+      so this is an upsert on sales_channel. The channel id is given, because
+      without it the first call is a search for the channel and the fixture
+      would grade the lookup instead of the write.
 
   - id: bestseller_report
     category: unambiguous
