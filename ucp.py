@@ -391,12 +391,17 @@ def _data(body: JsonObject) -> JsonObject:
     return as_object(body.get("data"))
 
 
-def _line_items(product_id: str) -> list[object]:
-    return [{"item": {"id": product_id}, "quantity": 1}]
+def _line_items(*product_ids: str) -> list[object]:
+    return [{"item": {"id": product_id}, "quantity": 1} for product_id in product_ids]
 
 
 def purchasable_product_id(call: ToolCall) -> str:
-    """A product a cart on this sales channel accepts, or "".
+    """A product a cart on this sales channel accepts, or ""."""
+    return next(iter(purchasable_product_ids(call, want=1)), "")
+
+
+def purchasable_product_ids(call: ToolCall, want: int) -> list[str]:
+    """Up to `want` products a cart on this sales channel accepts, in catalogue order.
 
     Searchable is not enough. The fixtures used to name a product the catalogue
     returns and a cart refuses ("not purchasable in this sales channel"), so
@@ -405,11 +410,14 @@ def purchasable_product_id(call: ToolCall) -> str:
     nothing, and the first one it accepts is the answer.
     """
     found = _data(call("search_catalog", {"catalog": {"query": "", "pagination": {"limit": PRODUCT_CANDIDATES}}}))
+    accepted: list[str] = []
     for row in as_list(found.get("products")):
+        if len(accepted) >= want:
+            break
         product_id = str(as_object(row).get("id") or "")
         if product_id and _data(call("create_cart", {"cart": {"line_items": _line_items(product_id)}, "dryRun": True})):
-            return product_id
-    return ""
+            accepted.append(product_id)
+    return accepted
 
 
 def seed_lane(call: ToolCall) -> dict[str, str]:
@@ -421,8 +429,12 @@ def seed_lane(call: ToolCall) -> dict[str, str]:
     And complete_checkout fixtures named a checkout that did not exist, which
     graded the model on an id it could not have used.
 
-    One cart, and its line item, so `{line_item_id}` names a line in the cart
-    `{cart_id}` points at. Every UCP mutation the eval executes is a dry run
+    One cart with two lines, and `{line_item_id}` names the first, so it is a
+    line in the cart `{cart_id}` points at. Two, because removing the only line
+    leaves an empty cart, which update_cart refuses ("A cart needs at least one
+    line item", as a bare internal error): a correct "take this line out" was
+    graded as a failed call. A channel with one purchasable product still gets
+    a one-line cart. Every UCP mutation the eval executes is a dry run
     (DRY_RUNNABLE), and complete_checkout is never executed (UNSAFE), so
     fixtures that cancel or complete this cart or checkout leave it in place
     for the ones running beside them.
@@ -430,13 +442,13 @@ def seed_lane(call: ToolCall) -> dict[str, str]:
     An id that could not be created comes back as "" and its fixtures are
     skipped by name.
     """
-    product_id = purchasable_product_id(call)
-    if not product_id:
+    product_ids = purchasable_product_ids(call, want=2)
+    if not product_ids:
         return {}
-    lines = _line_items(product_id)
-    cart = _data(call("create_cart", {"cart": {"line_items": lines}, "dryRun": False}))
+    cart = _data(call("create_cart", {"cart": {"line_items": _line_items(*product_ids)}, "dryRun": False}))
     first_line = as_object(next(iter(as_list(cart.get("line_items"))), None))
-    checkout = _data(call("create_checkout", {"checkout": {"line_items": lines}, "dryRun": False}))
+    checkout_lines = _line_items(product_ids[0])
+    checkout = _data(call("create_checkout", {"checkout": {"line_items": checkout_lines}, "dryRun": False}))
     return {
         "cart_id": str(cart.get("id") or ""),
         "line_item_id": str(first_line.get("id") or ""),

@@ -41,12 +41,11 @@ class FakeUcp:
             return ok({"products": [{"id": p} for p in self.products]})
         # The body is named after the resource since SDK v1; `payload` is gone.
         body = as_object(arguments.get("cart" if tool == "create_cart" else "checkout"))
-        line = as_object(as_list(body.get("line_items"))[0])
-        product = str(as_object(line.get("item")).get("id"))
-        if product == UNPURCHASABLE:
+        products = [str(as_object(as_object(line).get("item")).get("id")) for line in as_list(body.get("line_items"))]
+        if UNPURCHASABLE in products:
             return REFUSED
         if tool == "create_cart":
-            return ok({"id": "cart-1", "line_items": [{"id": f"li_{product}"}]})
+            return ok({"id": "cart-1", "line_items": [{"id": f"li_{product}"} for product in products]})
         if tool == "create_checkout":
             return ok({"id": "co-1", "status": "incomplete"})
         raise AssertionError(f"unexpected tool {tool}")
@@ -71,6 +70,18 @@ def test_no_purchasable_product_resolves_to_nothing() -> None:
 
 def test_a_refused_search_resolves_to_nothing() -> None:
     assert ucp.purchasable_product_id(const(REFUSED)) == ""
+
+
+def test_the_seeded_cart_has_two_lines_so_removing_one_leaves_a_cart() -> None:
+    """update_cart refuses an empty cart, so with one line a correct "take this
+    line out" could only fail."""
+    fake = FakeUcp([UNPURCHASABLE, "p-a", "p-b", "p-c"])
+
+    assert ucp.seed_lane(fake) == {"cart_id": "cart-1", "line_item_id": "li_p-a", "checkout_id": "co-1"}
+    cart = [args for tool, args in fake.calls if tool == "create_cart" and args.get("dryRun") is False]
+    assert len(as_list(as_object(cart[0].get("cart")).get("line_items"))) == 2
+    probes = [tool for tool, args in fake.calls if args.get("dryRun") is True]
+    assert probes == ["create_cart"] * 3, "probing stops once two products are accepted"
 
 
 def test_seeding_creates_one_cart_and_one_checkout_and_names_the_carts_own_line() -> None:
