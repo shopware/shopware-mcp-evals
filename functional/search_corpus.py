@@ -17,7 +17,7 @@ tool of the trunk lane. Do not reword a query to make it pass.
 A change that trades queries has to move them in and out of `MISSES`, so the
 trade shows in its diff.
 
-On integration/mcp-iteration-5 (9e06173f579) the lane passes 59 of 64;
+On integration/mcp-iteration-5 (0f413a11e5b) the lane passes 60 of 64;
 trunk's scorer passes 49 of the same queries offline.
 """
 
@@ -112,7 +112,6 @@ MISSES: frozenset[str] = frozenset(
         "list manufacturers",
         "which fields does a product have",
         "what is the shop name setting",
-        "enable maintenance mode",
     }
 )
 
