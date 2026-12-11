@@ -364,32 +364,41 @@ fixtures:
     expected_toolset: merchant-sales
     notes: Sales channel aware product search → storefront-search, not entity-search.
 
+  # The two log tools read only the synthetic demo log the SwagMcpDevTools bundle
+  # ships (shopware/SwagMcpDevTools#13): reading the server's real var/log was
+  # removed because real logs carry credentials and customer data. Their
+  # descriptions say so, so a prompt about "the application log" has no right
+  # answer among them, and a model that heeds the description was graded for
+  # declining. These prompts therefore name the demo log, and the terms they
+  # search for exist in it. A request for real log data is
+  # disambig_entity_log_vs_demo_log below.
   - id: log_search
     category: unambiguous
-    prompt: "Find all log entries that mention 'PaymentException'."
+    prompt: "Search the dev tools' demo log for entries that mention LineItemNotFoundException."
     expected_tool: swag-dev-tools-log-search
     expected_toolset: dev-logs
-    notes: File-based Monolog logs. Deferred — requires the SwagMcpDevTools bundle.
+    notes: Canonical substring search over the bundled demo log. Deferred — requires the SwagMcpDevTools bundle.
 
   - id: log_search_by_string
     category: unambiguous
-    prompt: "Grep the logs for the string 'Deprecated'."
+    prompt: "Which lines of the sample log bundled with the dev tools carry correlation id demo-correlation-abc-123?"
     expected_tool: swag-dev-tools-log-search
     expected_toolset: dev-logs
-    notes: '"Grep" phrasing — a developer asking for a substring match.'
+    notes: Paraphrase without "search" — a developer pivoting on a correlation id is still a substring match.
 
   - id: log_stream
     category: unambiguous
-    prompt: "Show me the last 20 log lines from the application."
+    prompt: "Show me the last 20 lines of the dev tools' demo log."
     expected_tool: swag-dev-tools-log-stream
     expected_toolset: dev-logs
+    notes: Canonical recency read of the bundled demo log.
 
   - id: log_stream_tail_errors
     category: unambiguous
-    prompt: "Tail the application log and show me only the error-level entries."
+    prompt: "What went wrong most recently in the synthetic log that ships with the dev tools? Errors and worse only."
     expected_tool: swag-dev-tools-log-stream
     expected_toolset: dev-logs
-    notes: Recency tail with a level filter — still stream, not search.
+    notes: Paraphrase — recency with a level filter and no search term, so still stream, not search.
 
   - id: theme_config_read
     category: unambiguous
@@ -650,13 +659,26 @@ fixtures:
 
   - id: disambig_log_vs_entity_log
     category: disambiguation
-    prompt: "Find log entries about payment webhook failures."
+    prompt: "Find the entries about the demo_product search index being unavailable in the dev tools' demo log."
     expected_tool: swag-dev-tools-log-search
     expected_toolset: dev-logs
     notes: >
-      File-based Monolog logs → swag-dev-tools-log-search.
+      The bundled demo log → swag-dev-tools-log-search.
       NOT entity-search on the 'log_entry' table (that's a different store).
-      The log-search tool description explicitly calls this out.
+      The log-search tool description explicitly calls this out. The reverse
+      case is disambig_entity_log_vs_demo_log.
+
+  - id: disambig_entity_log_vs_demo_log
+    category: disambiguation
+    prompt: "Show me the ten newest entries in the Administration's log viewer."
+    expected_tool: shopware-entity-search
+    expected_toolset: entity
+    expected_args:
+      entity: log_entry
+    notes: >
+      The log viewer reads the log_entry table → entity-search on log_entry.
+      The demo log tools are the near-miss: both descriptions send the
+      log_entry table here, and neither reads real data.
 
   - id: disambig_orders_list_vs_summary
     category: disambiguation
@@ -718,7 +740,7 @@ fixtures:
 
   - id: disambig_log_stream_vs_search
     category: disambiguation
-    prompt: "Show me the most recent PHP errors and stack traces from the application log."
+    prompt: "Show me the most recent PHP errors and stack traces from the dev tools' demo log."
     expected_tool: swag-dev-tools-log-stream
     expected_toolset: dev-logs
     notes: >
