@@ -143,6 +143,10 @@ class Endpoint:
     `bearer` replaces the access key with an OAuth token (`with_bearer`). The
     clones keep it, so every session of a run uses the same token and refreshes
     it in one place.
+
+    `signs` lets the UCP hook sign this endpoint's requests (ucp.signed_headers,
+    which signs only requests carrying `UCP-Agent`). `unsigned()` turns it off for
+    an agent that deliberately does not prove who it is; the clones keep it.
     """
 
     def __init__(
@@ -177,6 +181,7 @@ class Endpoint:
         self.url: str = f"{self.base_url}{path}{query}"
         self.auth_headers: dict[str, str] = {"Content-Type": "application/json", **auth_headers}
         self.bearer: BearerSource | None = None
+        self.signs: bool = True
 
     def with_toolsets(self, *names: str) -> "Endpoint":
         """The same endpoint and credentials, with these toolsets pinned on the URL.
@@ -189,6 +194,7 @@ class Endpoint:
         clone = Endpoint(self.name, self.path, {}, self.base_url, names, self.protocol_version)
         clone.auth_headers = dict(self.auth_headers)
         clone.bearer = self.bearer
+        clone.signs = self.signs
         return clone
 
     def with_protocol(self, version: str) -> "Endpoint":
@@ -196,6 +202,13 @@ class Endpoint:
         clone = Endpoint(self.name, self.path, {}, self.base_url, self.toolsets, version)
         clone.auth_headers = dict(self.auth_headers)
         clone.bearer = self.bearer
+        clone.signs = self.signs
+        return clone
+
+    def unsigned(self) -> "Endpoint":
+        """The same endpoint, sending no request signature."""
+        clone = self.with_protocol(self.protocol_version)
+        clone.signs = False
         return clone
 
     def with_bearer(self, bearer: BearerSource) -> "Endpoint":
@@ -347,15 +360,39 @@ def _throttle_wait(resp: HttpReply) -> float:
     return 5.0
 
 
+def _post(
+    endpoint: Endpoint, headers: dict[str, str], body: Mapping[str, object], timeout: float, stream: bool = False
+) -> requests.Response:
+    """POST one JSON-RPC body, signed by the UCP hook when it signs this request.
+
+    A signed request goes out as the exact bytes its Content-Digest covers, so it
+    is serialised here rather than by requests. Everything else keeps `json=`,
+    which is what the test fakes read, and `stream` is passed only when asked
+    for, so a fake needs to know about it only where a stream is read.
+
+    The ignores are about requests' stub, not about this body. `JsonType` there is
+    a closed recursive union that does not admit a dict whose values are typed
+    `object`, which every decoded-JSON map here is.
+    """
+    data = json.dumps(body).encode()
+    signed = endpoint.signs and ucp.signed_headers("POST", endpoint.url, headers, data)
+    if signed and stream:
+        return requests.post(endpoint.url, headers=signed, data=data, timeout=timeout, stream=True)
+    if signed:
+        return requests.post(endpoint.url, headers=signed, data=data, timeout=timeout)
+    if stream:
+        return requests.post(endpoint.url, headers=headers, json=body, timeout=timeout, stream=True)  # pyright: ignore[reportArgumentType]
+    return requests.post(endpoint.url, headers=headers, json=body, timeout=timeout)  # pyright: ignore[reportArgumentType]
+
+
 def _rpc(
     method: str,
     params: JsonObject,
     session_id: str | None = None,
     rpc_id: int = 1,
     endpoint: Endpoint = ADMIN,
-    extra_headers: dict[str, str] | None = None,
 ) -> requests.Response:
-    headers = {**endpoint.request_headers(), **(extra_headers or {})}
+    headers = endpoint.request_headers()
     # Streamable HTTP requires the client to accept both reply shapes; the server
     # answers application/json for a lone response and text/event-stream when it
     # also has to push a notification (e.g. tools/list_changed after an enable).
@@ -365,14 +402,7 @@ def _rpc(
     body = {"jsonrpc": "2.0", "method": method, "params": params, "id": rpc_id}
     resp: requests.Response | None = None
     for attempt in range(THROTTLE_MAX_RETRIES + 1):
-        # The ignore is about requests' stub, not about this body. `JsonType` there
-        # is a closed recursive union that does not admit a dict whose values are
-        # typed `object`, which every decoded-JSON map here is. The alternative was
-        # `data=json.dumps(body)` — identical bytes, since Content-Type is already
-        # application/json — but that reshapes the call four test fakes assert on,
-        # and reshaping tested production code to satisfy a third-party stub is the
-        # wrong way round.
-        resp = requests.post(endpoint.url, headers=headers, json=body, timeout=30)  # pyright: ignore[reportArgumentType]
+        resp = _post(endpoint, headers, body, timeout=30)
         if resp.status_code == 429 and attempt < THROTTLE_MAX_RETRIES:
             time.sleep(_throttle_wait(resp))
             continue
@@ -455,10 +485,9 @@ def _rpc_json(
     session_id: str | None = None,
     rpc_id: int = 1,
     endpoint: Endpoint = ADMIN,
-    extra_headers: dict[str, str] | None = None,
 ) -> McpResponse:
     """_rpc plus response extraction (single JSON object or SSE stream)."""
-    return _response(_rpc(method, params, session_id, rpc_id, endpoint, extra_headers), rpc_id)
+    return _response(_rpc(method, params, session_id, rpc_id, endpoint), rpc_id)
 
 
 def mcp_init(endpoint: Endpoint = ADMIN) -> tuple[str, str]:
@@ -511,7 +540,8 @@ def mcp_close(session_id: str, endpoint: Endpoint = ADMIN) -> int:
     Returns the HTTP status rather than raising: what a refused close looks like
     is the caller's question, not a transport failure."""
     headers = {**endpoint.request_headers(), **endpoint.session_headers(session_id)}
-    return requests.delete(endpoint.url, headers=headers, timeout=30).status_code
+    signed = endpoint.signs and ucp.signed_headers("DELETE", endpoint.url, headers, None)
+    return requests.delete(endpoint.url, headers=signed or headers, timeout=30).status_code
 
 
 STATELESS_REVISION = "2026-07-28"
@@ -584,11 +614,17 @@ class StatelessReply:
 def mcp_stateless(method: str, params: JsonObject | None = None, endpoint: Endpoint = ADMIN) -> StatelessReply:
     """One request on the stateless revision. Never raises on an HTTP error:
     refusals are what several checks read, so the status is part of the reply."""
-    headers, body = stateless_request(method, params or {})
-    headers = {**endpoint.request_headers(), **ucp.call_headers(str((params or {}).get("name", ""))), **headers}
+    params = params or {}
+    if method == "tools/call":
+        params = {
+            **params,
+            "arguments": _with_ucp_meta(str(params.get("name", "")), _as_object(params.get("arguments")), endpoint),
+        }
+    headers, body = stateless_request(method, params)
+    headers = {**endpoint.request_headers(), **headers}
     resp: requests.Response | None = None
     for attempt in range(THROTTLE_MAX_RETRIES + 1):
-        resp = requests.post(endpoint.url, headers=headers, json=body, timeout=60)  # pyright: ignore[reportArgumentType]
+        resp = _post(endpoint, headers, body, timeout=60)
         if resp.status_code == 429 and attempt < THROTTLE_MAX_RETRIES:
             time.sleep(_throttle_wait(resp))
             continue
@@ -660,13 +696,7 @@ def mcp_listen(
     headers = {**endpoint.request_headers(), **headers}
     frames: list[ListenFrame] = []
     started = time.monotonic()
-    with requests.post(
-        endpoint.url,
-        headers=headers,
-        json=body,  # pyright: ignore[reportArgumentType]
-        stream=True,
-        timeout=timeout_s,
-    ) as resp:
+    with _post(endpoint, headers, body, timeout=timeout_s, stream=True) as resp:
         if "text/event-stream" not in resp.headers.get("Content-Type", ""):
             message = _as_object(_json_body(resp)) if resp.text else {}
             return [ListenFrame(time.monotonic() - started, {"status": resp.status_code, **message})]
@@ -700,14 +730,24 @@ def mcp_call(session_id: str, tool: str, arguments: JsonObject, endpoint: Endpoi
     """Call a tool. Returns the full JSON-RPC response dict."""
     return _rpc_json(
         "tools/call",
-        {"name": tool, "arguments": arguments},
+        {"name": tool, "arguments": _with_ucp_meta(tool, arguments, endpoint)},
         session_id,
         rpc_id=99,
         endpoint=endpoint,
-        # UCP-specific, and the only other UCP reference in this module — see
-        # ucp.py. Empty for every non-UCP tool, so the admin path is untouched.
-        extra_headers=ucp.call_headers(tool),
     )
+
+
+def _with_ucp_meta(tool: str, arguments: JsonObject, endpoint: Endpoint) -> JsonObject:
+    """The arguments with the UCP `meta` a client fills in. UCP-specific, and the
+    only other UCP reference in this module — see ucp.call_arguments. Returns
+    `arguments` untouched for every non-UCP tool, so the admin path is too."""
+    return ucp.call_arguments(tool, arguments, endpoint.auth_headers.get("UCP-Agent"))
+
+
+def mcp_request(method: str, params: JsonObject, session_id: str, endpoint: Endpoint = ADMIN) -> McpResponse:
+    """Any other JSON-RPC request on a session, such as resources/templates/list or
+    completion/complete. Returns the full response dict, error replies included."""
+    return _rpc_json(method, params, session_id, rpc_id=9, endpoint=endpoint)
 
 
 def mcp_read_resource(session_id: str, uri: str, endpoint: Endpoint = ADMIN) -> McpResponse:

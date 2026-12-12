@@ -77,6 +77,21 @@ def test_the_typed_profile_fetch_failure_is_diagnosed() -> None:
     assert "localhost" in advice, "and that a <shop>.localhost host is rejected outright"
 
 
+def test_a_business_profile_sent_as_the_agents_is_diagnosed() -> None:
+    """Measured on SDK v1 with UCP_PROFILE_URI at the shop's /.well-known/ucp."""
+    advice = preflight.diagnose("profile_malformed: The platform profile violates the UCP profile schema.")
+
+    assert "BUSINESS profile" in advice
+    assert "python -m ucp --public-dir" in advice
+
+
+def test_a_header_sdk_v1_cannot_parse_is_diagnosed() -> None:
+    """SDK v1 answered the old `shopware-mcp-evals profile="..."` with exactly this."""
+    advice = preflight.diagnose('invalid_profile_url: The UCP-Agent header carries no profile="<url>" member.')
+
+    assert "RFC 8941" in advice
+
+
 def test_an_unknown_error_admits_it_rather_than_guessing() -> None:
     """A confidently wrong diagnosis is worse than none: it sends someone to fix
     something that was never broken."""
@@ -96,7 +111,8 @@ def test_strict_signing_names_the_default_that_causes_it() -> None:
     or it reads as a broken tool."""
     advice = preflight.diagnose("signature: Missing signature headers.")
 
-    assert "--signature-policy=off" in advice
+    assert "--signature-policy=log" in advice
+    assert "python -m ucp" in advice, "and how to get a key that signs"
     assert "default" in advice.lower()
 
 
@@ -119,10 +135,31 @@ class _Resp:
             raise preflight.requests.HTTPError(f"status {self.status_code}")
 
 
-def test_a_real_profile_is_recognised(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(preflight.requests, "get", const(_Resp(200, {"ucp": {"version": "2026-04-08"}})))
+def test_a_platform_profile_is_recognised(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ucp
 
-    assert preflight.probe_profile("http://x/.well-known/ucp") == (200, "valid UCP profile")
+    monkeypatch.setattr(preflight.requests, "get", const(_Resp(200, ucp.platform_profile("2026-08-25"))))
+
+    assert preflight.probe_profile("http://x/mcp-evals-ucp-agent.json") == (200, preflight.VALID_PROFILE)
+
+
+def test_a_business_profile_is_not_taken_for_a_platform_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shop's own /.well-known/ucp, as agentic-commerce publishes it: offline
+    handlers without `schema`. SDK v1 answers that with 422 `profile_malformed`."""
+    business = {
+        "ucp": {
+            "version": "2026-08-25",
+            "payment_handlers": {
+                "com.shopware.invoice": [{"id": "com.shopware.invoice", "version": "2026-08-25", "spec": "https://x"}]
+            },
+        }
+    }
+    monkeypatch.setattr(preflight.requests, "get", const(_Resp(200, business)))
+
+    status, verdict = preflight.probe_profile("http://x/.well-known/ucp")
+
+    assert status == 200 and "not a platform one" in verdict
+    assert "$.ucp.payment_handlers.com.shopware.invoice.0 lacks schema" in verdict
 
 
 def test_a_404_profile_is_the_measured_cause_of_internal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -156,6 +193,18 @@ def test_an_unreachable_profile_is_named_as_such(monkeypatch: pytest.MonkeyPatch
     assert status is None and "unreachable" in verdict
 
 
+def test_a_profile_unreachable_from_here_is_not_called_the_cause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """UCP_PROFILE_URI=http://localhost:8000/... is right for a containerised lane
+    and unreachable from the host running the preflight."""
+    monkeypatch.setattr(preflight, "probe_profile", const((None, "unreachable (ConnectionError)")))
+    monkeypatch.setattr(preflight.mc, "SW_BASE_URL", "http://shop")
+
+    out = preflight.profile_report("internal: The tool call failed unexpectedly.")
+
+    assert "This is the cause" not in out
+    assert "FROM HERE" in out
+
+
 def test_a_broken_profile_is_reported_as_the_cause(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(preflight, "probe_profile", const((404, "not a profile — the server answered")))
     monkeypatch.setattr(preflight.mc, "SW_BASE_URL", "http://shop")
@@ -173,7 +222,7 @@ def test_a_profile_this_machine_can_fetch_does_not_clear_the_profile(monkeypatch
     server. On a proxied lane the runner got a valid 200 while the server got
     `TransportException: Failed to connect to trunk.localhost port 8088` — the
     profile was the cause, and the report had just ruled it out."""
-    monkeypatch.setattr(preflight, "probe_profile", const((200, "valid UCP profile")))
+    monkeypatch.setattr(preflight, "probe_profile", const((200, preflight.VALID_PROFILE)))
     monkeypatch.setattr(preflight.mc, "SW_BASE_URL", "http://shop")
 
     out = preflight.profile_report("internal: The tool call failed unexpectedly.")
@@ -196,7 +245,7 @@ def test_the_report_names_both_the_rest_probe_and_the_log(
     buys an HTTP status (422/424 vs a true 500) and nothing more. The exception
     itself only ever comes from the log, and under `symfony server:start` that is
     not only var/log."""
-    monkeypatch.setattr(preflight, "probe_profile", const((200, "valid UCP profile")))
+    monkeypatch.setattr(preflight, "probe_profile", const((200, preflight.VALID_PROFILE)))
     monkeypatch.setattr(preflight.mc, "SW_BASE_URL", "http://shop")
 
     out = preflight.profile_report("internal: The tool call failed unexpectedly.")
@@ -261,6 +310,13 @@ def test_first_product_name_tolerates_a_dict_of_elements() -> None:
     body = {"elements": {"id-1": {"name": "Boxed Set"}}}
 
     assert preflight._first_product_name(body) == "Boxed Set"
+
+
+def test_first_product_name_reads_a_variants_inherited_name() -> None:
+    """A variant's own `name` is null; the inherited one is only in `translated`."""
+    body = {"elements": [{"name": None, "translated": {"name": "Electric Guitar"}}]}
+
+    assert preflight._first_product_name(body) == "Electric Guitar"
 
 
 def test_first_product_name_is_empty_when_the_shape_is_unexpected() -> None:

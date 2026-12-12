@@ -12,10 +12,12 @@ from typing import cast
 
 import pytest
 
+import ucp_signing
 from eval.result_schema import JsonObject, McpResponse, as_list, as_object
 from functional import journeys
 from functional.reporting import Reporter
 from mcp_client import Endpoint, store_endpoint
+from mcp_result import ToolError
 from tests.stubs import const, reads_text
 
 # A real Endpoint pointing nowhere: every call below is stubbed, so only its
@@ -67,6 +69,20 @@ def test_every_step_after_the_first_declares_its_preconditions() -> None:
         assert step.needs, f"{step.tool} declares no preconditions"
 
 
+# What a checkout answers under `ucp.payment_handlers`, as an offline handler
+# advertises itself on a lane.
+HANDLERS: JsonObject = {
+    "com.shopware.cash_on_delivery": [
+        {"id": "com.shopware.cash_on_delivery", "available_instruments": [{"type": "cash_on_delivery"}]}
+    ]
+}
+INSTRUMENT: JsonObject = {
+    "id": journeys.INSTRUMENT_ID,
+    "handler_id": "com.shopware.cash_on_delivery",
+    "type": "cash_on_delivery",
+}
+
+
 def test_ids_thread_forward_through_the_flow() -> None:
     """The property that distinguishes a journey from a table of calls: what one
     step produces is what the next consumes.
@@ -91,6 +107,9 @@ def test_ids_thread_forward_through_the_flow() -> None:
                 "products": [{"id": "p", "title": "t"}],
                 "line_items": [{"id": "li-1", "item": {"id": "p"}, "quantity": 1}],
                 "order": {"id": "o"},
+                # A checkout response names the payment handlers it accepts, and
+                # completion has to pay with one of them.
+                "ucp": {"payment_handlers": HANDLERS},
             },
             ctx,
         )
@@ -111,11 +130,10 @@ def test_checkout_update_resends_the_whole_line_items_array() -> None:
     demonstrate the working shape."""
     step = next(s for s in journeys.UCP_JOURNEY if s.tool == "update_checkout")
     ctx: JsonObject = {"checkout_id": "c", "product_id": "p", "line_item_ids": ["li-1"]}
-    payload = as_object(step.args(ctx)["payload"])
+    payload = as_object(step.args(ctx)["checkout"])
 
     assert payload["line_items"], "update dropped line_items"
     assert "buyer" in payload
-    assert "payment" in payload, "without payment the checkout never reaches ready_for_complete"
     # `fulfillment`, NOT a top-level `fulfillment_address` — that spelling is not
     # a property of checkout.create/update at all, so it was accepted and dropped,
     # and only surfaced at completion as "Checkout session is missing
@@ -146,11 +164,11 @@ def test_cart_update_does_not_repeat_the_id_inside_the_payload() -> None:
     repeated in the payload". Inverted rather than deleted, because the duplicate
     is the shape someone reading the old journey would copy.
     """
-    step = next(s for s in journeys.UCP_JOURNEY if s.tool == "update_cart")
-    args = step.args({"cart_id": "cart-1", "product_id": "p"})
+    for step in (s for s in journeys.UCP_JOURNEY if s.tool == "update_cart"):
+        args = step.args({"cart_id": "cart-1", "product_id": "p", "promo_code": "SAVE15"})
 
-    assert args["id"] == "cart-1"
-    assert "id" not in as_object(args["payload"])
+        assert args["id"] == "cart-1"
+        assert "id" not in as_object(args["cart"])
 
 
 # ---------------------------------------------------------------------------
@@ -174,8 +192,9 @@ SCHEMA_TYPES: dict[str, type | tuple[type, ...]] = {
 # Enough context to build every step's arguments. line_item_ids is a list because
 # the fulfillment block indexes it; the rest only need to be present.
 FULL_CTX: JsonObject = {
-    **dict.fromkeys(("product_id", "cart_id", "checkout_id", "order_id", "promo_code", "context_token"), "x"),
+    **dict.fromkeys(("product_id", "cart_id", "checkout_id", "order_id", "promo_code"), "x"),
     "line_item_ids": ["li-1"],
+    "payment_instrument": INSTRUMENT,
 }
 
 
@@ -209,13 +228,18 @@ def test_every_journey_argument_matches_the_committed_schema(step: journeys.Jour
 
 def test_mutating_steps_are_explicit_about_committing() -> None:
     """dryRun cannot be used here — the plugin rolls each call back, so a dry-run
-    cart-create hands the next step an id for a cart that no longer exists."""
+    cart-create hands the next step an id for a cart that no longer exists.
+
+    A tool without a dryRun commits whatever it is sent, which since SDK v1 is
+    complete_checkout, so the journey sends it none rather than one it ignores."""
+    schemas = _store_schemas()
     for step in journeys.UCP_JOURNEY:
-        args = step.args(dict.fromkeys(("product_id", "cart_id", "checkout_id", "order_id", "promo_code"), "x"))
-        if step.commits:
+        args = step.args(FULL_CTX)
+        has_dry_run = "dryRun" in as_object(schemas[step.tool].get("properties"))
+        if step.commits and has_dry_run:
             assert args.get("dryRun") is False, f"{step.tool} claims to commit but sends dryRun={args.get('dryRun')}"
         else:
-            assert "dryRun" not in args, f"{step.tool} is a read but sends dryRun"
+            assert "dryRun" not in args, f"{step.tool} sends a dryRun it does not need"
 
 
 @pytest.mark.parametrize("tool", ["search_catalog", "create_cart"])
@@ -228,7 +252,8 @@ def _stub_transport(monkeypatch: pytest.MonkeyPatch, responses: dict[str, JsonOb
     seen: list[tuple[str, JsonObject]] = []
 
     def fake_call(_session: str, tool: str, args: JsonObject, endpoint: Endpoint | None = None) -> McpResponse:
-        assert endpoint is None or endpoint is STORE
+        # STORE itself, or the unsigned clone of it the guest shops on.
+        assert endpoint is None or endpoint is STORE or (endpoint.url == STORE.url and not endpoint.signs)
         seen.append((tool, args))
         # `line_items` on every default body, because a real cart or checkout
         # response is required to carry them with ids, and the journey reads those
@@ -242,6 +267,9 @@ def _stub_transport(monkeypatch: pytest.MonkeyPatch, responses: dict[str, JsonOb
                 "data": {
                     "id": f"{tool}-id",
                     "line_items": [{"id": f"{tool}-li-1", "item": {"id": "prod-1"}, "quantity": 1}],
+                    "ucp": {"payment_handlers": HANDLERS},
+                    # What complete_checkout answers with; inert on the rest.
+                    "order": {"id": f"{tool}-order"},
                 },
             },
         )
@@ -258,16 +286,27 @@ def _stub_transport(monkeypatch: pytest.MonkeyPatch, responses: dict[str, JsonOb
 
 SEARCH_OK: JsonObject = {"success": True, "data": {"products": [{"id": "prod-1", "title": "A Guitar"}]}}
 
-# What a conformant server answers a guest order read with, and what the guest
-# journey therefore has to see to pass. `code` and `severity` are the assertion;
-# the prose is here only to look like the real thing.
+# What a conformant server answers an unsigned order read with, and what both
+# journeys therefore have to see to pass. `code` and `severity` are the assertion;
+# the prose is here only to look like the real thing. Measured on SDK v1: the
+# severity is on the UCP message the plugin hands over as `response`, not beside
+# the code.
 ORDER_REFUSED: JsonObject = {
     "success": False,
     "error": {
-        "type": "not_found",
         "code": "not_found",
-        "severity": "unrecoverable",
-        "message": 'Order "o" is not available to this request. Use the permalink_url returned by checkout.complete.',
+        "message": 'Order "o" was not found.',
+        "response": {
+            "ucp": {"version": "2026-08-25", "status": "error"},
+            "messages": [
+                {
+                    "type": "error",
+                    "code": "not_found",
+                    "content": 'Order "o" was not found.',
+                    "severity": "unrecoverable",
+                }
+            ],
+        },
     },
 }
 
@@ -287,7 +326,7 @@ def test_a_full_pass_threads_ids_and_records_every_tool(monkeypatch: pytest.Monk
     assert ctx["cart_id"] == "create_cart-id"
     assert ctx["checkout_id"] == "create_checkout-id"
     assert rep.failed == 0
-    # discount-apply is the only step without configuration, so it skips.
+    # The discount step is the only one without configuration, so it skips.
     assert rep.skipped == 1
     called = {tool for tool, _ in seen}
     assert "get_order" in called, "the journey never reached the order"
@@ -313,13 +352,19 @@ def test_an_in_band_failure_is_a_failure_and_stops_its_dependants(monkeypatch: p
     assert "get_cart" in skipped and "update_cart" in skipped
 
 
-CUSTOMER = journeys.Persona("customer", "ctx-token-42")
+CUSTOMER = journeys.Persona("customer")
 
 
-def test_a_guest_passes_by_being_refused_the_order_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The order spec's MUST: a business authenticates order reads, and a
-    platform credential does not authenticate the session that placed a guest
-    order. So the refusal is the correct answer and the journey grades it as one."""
+@pytest.fixture
+def signing_key() -> None:
+    """A key where the runners read it (conftest points that at the test's tmp_path)."""
+    _ = ucp_signing.ensure_key()
+
+
+def test_the_unsigned_guest_passes_by_being_refused_the_order_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The order spec's MUST: a business authenticates order reads. On SDK v1 the
+    credential is the placing platform's verified signature, which the guest
+    does not send, so the refusal is the correct answer and is graded as one."""
     _stub_transport(monkeypatch, dict(GUEST_OK))
     rep = _reporter()
 
@@ -328,6 +373,69 @@ def test_a_guest_passes_by_being_refused_the_order_read(monkeypatch: pytest.Monk
     read = next(r for r in rep.records if r["tool"] == journeys.ORDER_GET)
     assert read["status"] == "pass"
     assert "not_found/unrecoverable" in read.get("preview", "")
+
+
+def test_the_guest_shops_unsigned_and_the_customer_signed(monkeypatch: pytest.MonkeyPatch) -> None:
+    endpoints: list[Endpoint] = []
+
+    def record(_session: str, _tool: str, _args: JsonObject, endpoint: Endpoint) -> McpResponse:
+        endpoints.append(endpoint)
+        return {}
+
+    monkeypatch.setattr(journeys, "mcp_call", record)
+
+    journeys.run_ucp_journey(_reporter(), "sid", STORE, allow_mutations=True)
+    assert endpoints and not any(e.signs for e in endpoints)
+    endpoints.clear()
+    journeys.run_ucp_journey(_reporter(), "sid", STORE, allow_mutations=True, persona=CUSTOMER)
+    assert endpoints and all(e is STORE for e in endpoints)
+
+
+@pytest.mark.usefixtures("signing_key")
+def test_the_signed_customer_must_read_its_order_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The other half: signed by the platform that placed the order, the read has to
+    work. Nothing else in the suite proves get_order ever returns an order."""
+    _stub_transport(monkeypatch, {"search_catalog": SEARCH_OK})
+    rep = _reporter()
+
+    journeys.run_ucp_journey(rep, "sid", STORE, allow_mutations=True, persona=CUSTOMER)
+
+    read = next(r for r in rep.records if r["tool"] == journeys.ORDER_GET)
+    assert read["status"] == "pass"
+    assert all(step.refusal is None for step in journeys.journey_for(CUSTOMER))
+
+
+@pytest.mark.usefixtures("signing_key")
+def test_a_refused_signed_read_is_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What the read answered before the suite signed: a signing agent refused its
+    own order is a broken signature or a broken server, not a correct refusal."""
+    _stub_transport(monkeypatch, dict(GUEST_OK))
+    rep = _reporter()
+
+    journeys.run_ucp_journey(rep, "sid", STORE, allow_mutations=True, persona=CUSTOMER)
+
+    read = next(r for r in rep.records if r["tool"] == journeys.ORDER_GET)
+    assert read["status"] == "fail"
+    assert "was not found" in read.get("error", "")
+
+
+def test_without_a_key_the_customer_read_skips_naming_the_fix(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _stub_transport(monkeypatch, {"search_catalog": SEARCH_OK})
+    rep = _reporter()
+
+    journeys.run_ucp_journey(rep, "sid", STORE, allow_mutations=True, persona=CUSTOMER)
+
+    assert journeys.ORDER_GET not in {tool for tool, _ in seen}
+    read = next(r for r in rep.records if r["tool"] == journeys.ORDER_GET)
+    assert read["status"] == "skipped" and "python -m ucp" in read.get("reason", "")
+
+
+def test_a_severity_beside_the_code_still_counts() -> None:
+    """The flat shape, where `severity` sits next to `code`, is read as it is; the
+    UCP message is only the fallback."""
+    error = ToolError("gone", "not_found", {"severity": "unrecoverable", "response": {"messages": []}})
+
+    assert journeys._error_body(error)["severity"] == "unrecoverable"
 
 
 def test_a_guest_order_read_that_succeeds_is_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -376,48 +484,25 @@ def test_the_refusal_is_graded_on_code_and_severity_not_on_being_an_error(
     assert "not_found/unrecoverable" in read.get("error", ""), "the report has to name what was expected"
 
 
-def test_a_customer_must_read_their_own_order_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The other half: authenticated, the read has to work. Nothing else in the
-    suite proves order-get ever returns an order."""
-    _stub_transport(monkeypatch, {"search_catalog": SEARCH_OK})
-    rep = _reporter()
-
-    journeys.run_ucp_journey(rep, "sid", STORE, allow_mutations=True, persona=CUSTOMER)
-
-    read = next(r for r in rep.records if r["tool"] == journeys.ORDER_GET)
-    assert read["status"] == "pass"
-    assert all(step.refusal is None for step in journeys.journey_for(CUSTOMER))
-
-
-def test_a_customer_anchors_the_checkout_to_their_own_context_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Measured, and the whole reason the customer half is not just the guest half
-    with a header: `createCheckout` uses `cartId ?? generate()` as its Shopware
-    context token. Without `cart_id` the checkout gets a fresh anonymous context
-    and the order is placed for a guest registered on the spot, however the
-    caller is logged in — every step still passes, and the order belongs to
-    somebody who does not exist."""
-    seen = _stub_transport(monkeypatch, {"search_catalog": SEARCH_OK})
-
-    journeys.run_ucp_journey(_reporter(), "sid", STORE, allow_mutations=True, persona=CUSTOMER)
-
-    create = next(args for tool, args in seen if tool == "create_checkout")
-    assert as_object(create["payload"])["cart_id"] == CUSTOMER.context_token
-
-
-def test_a_guest_sends_no_cart_id_at_all(monkeypatch: pytest.MonkeyPatch) -> None:
-    """checkout.create takes line items directly and has no cart reference — the
-    opposite of what the tool names suggest, so the guest flow pins it."""
+@pytest.mark.parametrize("persona", [journeys.GUEST, CUSTOMER], ids=["guest", "customer"])
+def test_no_persona_sends_a_cart_id(monkeypatch: pytest.MonkeyPatch, persona: journeys.Persona) -> None:
+    """The customer used to send its context token as `cart_id`, which anchored the
+    checkout to its session. SDK v1 takes only a UCP cart id there and answers
+    `Cart "<token>" was not found`, measured; and a checkout converted from the
+    journey's cart would hand the second order the completed checkout again."""
     seen = _stub_transport(monkeypatch, dict(GUEST_OK))
 
-    journeys.run_ucp_journey(_reporter(), "sid", STORE, allow_mutations=True)
+    journeys.run_ucp_journey(_reporter(), "sid", STORE, allow_mutations=True, persona=persona)
 
     create = next(args for tool, args in seen if tool == "create_checkout")
-    assert "cart_id" not in as_object(create["payload"])
+    assert "cart_id" not in as_object(create["checkout"])
 
 
-def test_both_personas_send_the_same_requests_apart_from_the_anchor(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.usefixtures("signing_key")
+def test_both_personas_send_the_same_requests(monkeypatch: pytest.MonkeyPatch) -> None:
     """Otherwise a difference in outcome is attributable to the suite rather than
-    to the server, which is the one thing the comparison is for."""
+    to the server, which is the one thing the comparison is for. Only the
+    signature differs, and that is added on the way out."""
     guest_seen = _stub_transport(monkeypatch, dict(GUEST_OK))
     journeys.run_ucp_journey(_reporter(), "sid", STORE, allow_mutations=True)
     guest = [(tool, args) for tool, args in guest_seen]
@@ -431,12 +516,12 @@ def test_both_personas_send_the_same_requests_apart_from_the_anchor(monkeypatch:
         for (tool, guest_args), (_, customer_args) in zip(guest, customer_seen, strict=True)
         if guest_args != customer_args
     ]
-    assert differing == ["create_checkout"]
+    assert differing == []
 
 
 def _ordered_context() -> JsonObject:
     """A context as the customer journey leaves it: one order already placed."""
-    return {"product_id": "prod-1", "context_token": CUSTOMER.context_token, "order_id": "order-1"}
+    return {"product_id": "prod-1", "order_id": "order-1"}
 
 
 def test_a_second_order_repeats_only_the_checkout_steps(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -455,24 +540,10 @@ def test_a_second_order_repeats_only_the_checkout_steps(monkeypatch: pytest.Monk
     assert rep.passed == 1
 
 
-def test_a_second_order_runs_on_the_same_session_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Starting a fresh session would test the workaround instead of the thing that
-    is broken. The point is that the buyer who just ordered can order again."""
-    seen = _stub_transport(
-        monkeypatch,
-        {"complete_checkout": {"success": True, "data": {"order": {"id": "order-2"}}}},
-    )
-
-    journeys.run_second_order(_reporter(), "sid", STORE, _ordered_context())
-
-    create = next(args for tool, args in seen if tool == "create_checkout")
-    assert as_object(create["payload"])["cart_id"] == CUSTOMER.context_token
-
-
-def test_the_refusal_a_returning_buyer_actually_gets_is_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    """What the live lane answers today (O12): the checkout id doubles as the context
-    token, a completed id is spent permanently, and a signed-in buyer's token never
-    changes — so the second order is refused."""
+def test_a_refused_second_order_is_a_failure_of_the_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What lanes answered before SDK v1 (agentic-commerce#163): the checkout was
+    anchored to the buyer's context token, completion spent it, and the second
+    order was refused. It is the session lifecycle failing, not a tool."""
     _stub_transport(
         monkeypatch,
         {
@@ -517,7 +588,7 @@ def test_a_second_order_is_not_attempted_without_a_first(monkeypatch: pytest.Mon
     seen = _stub_transport(monkeypatch, {})
     rep = _reporter()
 
-    journeys.run_second_order(rep, "sid", STORE, {"context_token": CUSTOMER.context_token})
+    journeys.run_second_order(rep, "sid", STORE, {})
 
     assert seen == []
     assert any("precondition missing" in r.get("error", "") for r in rep.records)
@@ -529,8 +600,65 @@ def test_the_promo_code_comes_from_the_environment(monkeypatch: pytest.MonkeyPat
 
     journeys.run_ucp_journey(_reporter(), "sid", STORE, allow_mutations=True)
 
-    discount = next(args for tool, args in seen if tool == "apply_discount")
-    assert discount["code"] == "SAVE15"
+    discount = next(as_object(args["cart"]) for _, args in seen if "discounts" in as_object(args.get("cart")))
+    assert as_object(discount["discounts"])["codes"] == ["SAVE15"]
+    assert discount["line_items"], "update replaces the line items, so the code needs them resent"
+
+
+def _discount_reply(applied: list[object]) -> JsonObject:
+    return {
+        "success": True,
+        "data": {
+            "id": "update_cart-id",
+            "discounts": {"codes": ["SAVE15"], "applied": applied},
+            "messages": [] if applied else [{"code": "discount_code_invalid", "content": "Promotion not found!"}],
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("applied", "status"),
+    [([{"code": "save15", "title": "Save", "amount": 100}], "pass"), ([], "fail")],
+    ids=["applied", "unknown-code"],
+)
+def test_a_discount_passes_only_when_the_code_was_applied(
+    monkeypatch: pytest.MonkeyPatch, applied: list[object], status: str
+) -> None:
+    """An unknown code still answers success, with a warning, so "no error" would
+    pass a promotion that never took effect. Codes match case-insensitively, as
+    the discount schema says they are."""
+    monkeypatch.setenv(journeys.PROMO_CODE_ENV, "SAVE15")
+    _stub_transport(monkeypatch, GUEST_OK | {"update_cart": _discount_reply(applied)})
+    rep = _reporter()
+
+    journeys.run_ucp_journey(rep, "sid", STORE, allow_mutations=True)
+
+    discount = next(r for r in rep.records if "promotion code" in r.get("label", ""))
+    assert discount["status"] == status
+    if status == "fail":
+        assert "discount_code_invalid" in discount.get("error", "")
+
+
+def test_completion_pays_with_a_handler_the_checkout_advertises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """complete_checkout places no order without an instrument naming an
+    advertised handler, and which handlers there are differs per sales channel."""
+    seen = _stub_transport(monkeypatch, dict(GUEST_OK))
+
+    journeys.run_ucp_journey(_reporter(), "sid", STORE, allow_mutations=True)
+
+    complete = next(args for tool, args in seen if tool == "complete_checkout")
+    assert complete == {"id": "create_checkout-id", "checkout": {"payment": {"instruments": [INSTRUMENT]}}}
+
+
+def test_a_checkout_without_handlers_skips_completion_naming_why(monkeypatch: pytest.MonkeyPatch) -> None:
+    no_handlers: JsonObject = {"success": True, "data": {"id": "co-1", "line_items": [{"id": "li-1"}]}}
+    seen = _stub_transport(monkeypatch, GUEST_OK | {"create_checkout": no_handlers})
+    rep = _reporter()
+
+    journeys.run_ucp_journey(rep, "sid", STORE, allow_mutations=True)
+
+    assert "complete_checkout" not in {tool for tool, _ in seen}
+    assert any("payment_instrument" in r.get("reason", "") for r in rep.records)
 
 
 def test_an_unreadable_response_fails_rather_than_passing_empty(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -68,6 +68,7 @@ from eval.result_schema import (
     FixtureResult,
     GateVerdict,
     JsonObject,
+    McpResponse,
     MetaCall,
     ModeBlock,
     PromptInventory,
@@ -87,6 +88,7 @@ from eval.scoring import (
     executed,
     gate_verdict,
     is_correct,
+    is_decline,
     is_negative,
     scored,
 )
@@ -111,7 +113,7 @@ from mcp_client import (
     mcp_tools_list_all,
 )
 from mcp_result import ToolOutcome, read_result
-from ownership import CORE, PROMPT_SETS, breakdown, owner_of
+from ownership import CORE, PROMPT_SETS, UNKNOWN, breakdown, owner_of
 from toolclass import classify, is_executable, prepare_call
 
 # The arms a full eval pass may run under. `discovery` is what a client sees on a
@@ -139,6 +141,11 @@ OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 # provisioning an API key. Its catalogue has no Anthropic models.
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 GITHUB_MODELS_BASE_URL = "https://models.github.ai/inference"
+# Gemini: Google's OpenAI-compatible endpoint, so the same adapter and turn
+# function as openai/github. A second vendor next to OpenAI, whose two arms
+# otherwise share one vendor's function-calling habits.
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
 # LM Studio: an OpenAI-compatible server on the developer's own machine. Same
 # adapter and the same turn function as `openai` and `github` — only the base URL
@@ -357,6 +364,24 @@ _OUTPUT_CAP_PARAM: dict[str, str] = {}
 _REASONING_OFF: set[str] = set()
 
 
+def _echoed_tool_call(call: _OpenAIToolCall) -> JsonObject:
+    """A tool call as it goes back to the provider in the next request.
+
+    Gemini 3 hands each call an `extra_content.google.thought_signature` and
+    refuses the follow-up with HTTP 400 ("Function call is missing a
+    thought_signature") unless it comes back unchanged. Other providers send no
+    `extra_content`, so for them nothing is added.
+    """
+    echoed: JsonObject = {
+        "id": call.id,
+        "type": "function",
+        "function": {"name": call.function.name, "arguments": call.function.arguments},
+    }
+    if extra := as_object(_sdk_attr(call, "extra_content")):
+        echoed["extra_content"] = extra
+    return echoed
+
+
 def openai_turn(
     client: object,
     model: str,
@@ -398,14 +423,7 @@ def openai_turn(
 
     assistant_message: JsonObject = {"role": "assistant", "content": msg.content}
     if msg.tool_calls:
-        assistant_message["tool_calls"] = [
-            {
-                "id": c.id,
-                "type": "function",
-                "function": {"name": c.function.name, "arguments": c.function.arguments},
-            }
-            for c in msg.tool_calls
-        ]
+        assistant_message["tool_calls"] = [_echoed_tool_call(c) for c in msg.tool_calls]
     # OpenAI's `prompt_tokens` INCLUDES the cached prefix, so the full-price
     # bucket is the difference — the opposite of Anthropic above, where
     # `input_tokens` already excludes it. OpenAI caches prompts automatically
@@ -795,8 +813,11 @@ def run_fixture_discovery(
             # the expected answer (e.g. shopware-toolsets-list on the way to
             # toolset-enable) fall through and are executed as discovery flow —
             # listing toolsets before enabling one is correct.
+            #
+            # On a negative fixture, a feedback report saying nothing fits is the
+            # decline itself (see is_decline), so it runs as discovery flow too.
             answering = call["name"] in terminal_tools or call["name"] not in META_TOOLS
-            if answering:
+            if answering and not is_decline(fixture, call["name"], call["input"]):
                 if _handle_answering_call(st, call, fixture, terminal_tools, session_id, endpoint, tool_results):
                     break
                 continue
@@ -836,8 +857,16 @@ def run_fixture_discovery(
         if not st.attempted_tools:
             st.fail_reason = "step_cap"
 
-    latency = round(time.time() - t0, 2)
+    return settle(st, fixture, round(time.time() - t0, 2))
 
+
+def settle(st: DiscoveryState, fixture: Fixture, latency: float) -> FixtureResult:
+    """The verdict on a finished run, and its record.
+
+    Apart from the loop because it is not the only producer of a finished
+    DiscoveryState: eval/claude_code.py replays the calls Claude Code made into
+    one, and has to reach its verdict by exactly this rule.
+    """
     if is_negative(fixture) or st.execution is None:
         # Nothing was executed, so the old rule is the only one available: a
         # negative fixture passes by declining, and a fixture whose model never
@@ -866,11 +895,15 @@ def _handle_answering_call(
     session_id: str,
     endpoint: Endpoint,
     tool_results: list[tuple[str, str]],
+    call_tool: Callable[[str, JsonObject], McpResponse] | None = None,
 ) -> bool:
     """One answering (non-meta) call. Mutates `st` and returns whether the loop
     should stop — an unsafe tool or a correct-and-passing call both end the run,
     while a wrong or badly-called tool hands the server's words back and lets the
     model recover, so the caller continues.
+
+    `call_tool` replaces the live call with a reply already obtained, which is
+    how eval/claude_code.py grades calls its proxy made on Claude Code's behalf.
     """
     correct = call["name"] in terminal_tools
     if st.selected_tool is None:
@@ -905,7 +938,8 @@ def _handle_answering_call(
         st.stop = True
         return True
 
-    outcome = read_result(mcp_call(session_id, call["name"], args, endpoint=endpoint))
+    reply = call_tool(call["name"], args) if call_tool else mcp_call(session_id, call["name"], args, endpoint=endpoint)
+    outcome = read_result(reply)
     result_text = outcome.text
     st.payload_bytes += len(result_text.encode("utf-8"))
     st.structured_bytes += structured_bytes(outcome)
@@ -987,6 +1021,12 @@ def github_client(key: str) -> object:
     from openai import OpenAI
 
     return OpenAI(api_key=key, base_url=GITHUB_MODELS_BASE_URL)
+
+
+def gemini_client(key: str) -> object:
+    from openai import OpenAI
+
+    return OpenAI(api_key=key, base_url=GEMINI_BASE_URL)
 
 
 def lmstudio_client(key: str) -> object:
@@ -1110,6 +1150,16 @@ PROVIDERS: dict[str, Provider] = {
         tools_attr="tools_for_openai",
         turn_attr="openai_turn",
         client_attr="github_client",
+    ),
+    # Advisory, local or dispatched by hand: not wired into a CI gate.
+    "gemini": Provider(
+        name="gemini",
+        default_model="gemini-3.8-flash",
+        credential_env="GEMINI_API_KEY",
+        system_as_param=False,
+        tools_attr="tools_for_openai",
+        turn_attr="openai_turn",
+        client_attr="gemini_client",
     ),
     # A local OpenAI-compatible server for validating the harness for free before
     # CI. Its model is resolved at runtime (see lmstudio_model): the server serves
@@ -1852,6 +1902,10 @@ PLACEHOLDER_RESOLVERS: dict[str, LaneResolver] = {
     "product_id": _first_id_of("product"),
     "customer_id": _first_id_of("customer"),
     "order_id": _first_id_of("order"),
+    # state-transition takes the id of the record it moves, never an order
+    # number, so a payment or a delivery has to be named by its own id.
+    "order_transaction_id": _first_id_of("order_transaction"),
+    "order_delivery_id": _first_id_of("order_delivery"),
 }
 
 # Resolvers that WRITE to the shop, keyed by the placeholders each one provides.
@@ -2037,7 +2091,37 @@ def fetch_system_prompt(
     print(f"Context prompt [{prompt_set}]: {chars} chars from {len(inventory['names'])}: {named}")
     if excluded := inventory.get("excluded"):
         print(f"  withheld ({len(excluded)}): {', '.join(excluded)}")
+    refuse_unattributed_prompts(inventory["names"])
     return prompt, inventory
+
+
+class UnattributedPrompts(SystemExit):
+    """A context prompt that no owner prefix reaches was sent, under CI."""
+
+
+def refuse_unattributed_prompts(names: list[str]) -> None:
+    """Warn about a context prompt no owner reaches; under CI, stop the run.
+
+    A local lane can serve prompts CI's never does: an app installed for a manual
+    test (`McpHelloWorld-usage-guide`) or an example plugin (`swag-admin-usage`).
+    `--context-prompts all` sends them, and a model follows them: one round-2 run
+    called `McpHelloWorld-ping` on a core fixture and lost four of them. Nothing
+    owns such a prompt, the same as a tool `tests/test_ownership.py` fails on, so
+    a run that sent one does not measure what CI measures. Locally that is a
+    warning, since the lane is what it is; under CI it ends the run before any
+    model is paid for.
+    """
+    unattributed = [name for name in names if owner_of(name) == UNKNOWN]
+    if not unattributed:
+        return
+    message = (
+        f"context prompts no owner reaches: {', '.join(unattributed)}. "
+        "This run does not measure what CI measures; deactivate what serves them, "
+        "or narrow --context-prompts."
+    )
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        raise UnattributedPrompts(f"ERROR: {message}")
+    print(f"WARNING: {message}")
 
 
 def probe_catalogue(endpoint: Endpoint) -> set[str]:

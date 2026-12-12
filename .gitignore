@@ -13,6 +13,8 @@ results/*.json
 # Per-run job-summary rows (eval/runner.py --summary-row); `results/*.json` above
 # only covers the top level.
 results/rows/
+# Per-fixture transcripts and proxy logs of `python -m eval.claude_code`.
+results/claude-code-*/
 __pycache__/
 *.pyc
 .venv/
@@ -47,3 +49,6 @@ skills-lock.json
 .agents/skills/
 .agents/
 # --- /shopware-dev ---
+
+# The UCP agent's private signing key (python -m ucp creates it; ucp_signing.py).
+.ucp-agent-key.pem

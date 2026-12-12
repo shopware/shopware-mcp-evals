@@ -1,5 +1,6 @@
 {
   "default_tools": [
+    "shopware-mcp-feedback",
     "shopware-tool-search",
     "shopware-toolset-enable",
     "shopware-toolsets-list"
@@ -312,7 +313,7 @@
       "name": "shopware-entity-aggregate"
     },
     {
-      "description": "Delete Shopware entities by their UUIDs. Also the way to REMOVE a many-to-many link without deleting either side: delete the mapping entity, e.g. entity \"product_category\" with ids [{\"productId\":\"...\",\"categoryId\":\"...\"}] removes a category from a product, \"product_property\" with [{\"productId\":\"...\",\"optionId\":\"...\"}] removes a property option. shopware-entity-upsert can only add such links. Always use dryRun=true (default) first to preview cascade effects, then set dryRun=false to execute. Returns each affected entity with its operation: delete, or update for the entities a removed link belonged to.",
+      "description": "Delete Shopware entities by their UUIDs. Also the way to REMOVE a many-to-many link without deleting either side: delete the mapping entity, e.g. entity \"product_category\" with ids [{\"productId\":\"...\",\"categoryId\":\"...\"}] removes a category from a product, \"product_property\" with [{\"productId\":\"...\",\"optionId\":\"...\"}] removes a property option. shopware-entity-upsert can only add such links. Always use dryRun=true (default) first to preview cascade effects, then set dryRun=false to execute. Returns each affected entity with its operation: delete, or update for the entities a removed link belonged to. A dry-run rolls back the delete and sends no webhooks, messages or flows; a plugin that reacts to the delete outside these paths, for example by calling an external system directly, can still do so.",
       "inputSchema": {
         "properties": {
           "dryRun": {
@@ -364,11 +365,17 @@
       "name": "shopware-entity-read"
     },
     {
-      "description": "Get the field and association schema of a Shopware entity definition: field names, types, and associations for building shopware-entity-search criteria. Many-to-many associations name their mappingEntity (e.g. \"product_category\"), which shopware-entity-delete uses to remove a link. Returns {success, data: {fields: [...], associations: [...]}}. See shopware://entities resource for all available entity names.",
+      "description": "Get the field and association schema of a Shopware entity definition: field names, types, and associations for building shopware-entity-search criteria. Fields add description, readOnly, maxLength, requiredOnCreate and allowedValues when they apply; strict says whether the write layer rejects values outside allowedValues (false: extensions may store their own, e.g. category.type). Many-to-many associations name their mappingEntity (e.g. \"product_category\"), which shopware-entity-delete uses to remove a link. Fields and associations marked \"inheritable\": true can hold the parent's value on a variant, and reads return that inherited value. Returns {success, data: {fields: [...], associations: [...]}}. See shopware://entities resource for all available entity names.",
       "inputSchema": {
         "properties": {
           "entity": {
+            "description": "Entity name, e.g. \"product\". See the shopware://entities resource for the full list.",
             "type": "string"
+          },
+          "includeStoredValues": {
+            "default": false,
+            "description": "Also return storedValues for fields with a non-strict allowedValues list: up to 50 values already stored that the list does not name, e.g. types added by extensions. Needs the <entity>:read privilege. Defaults to false.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -415,7 +422,42 @@
       "name": "shopware-entity-search"
     },
     {
-      "description": "Create or update Shopware entity data. Always use dryRun=true (default) first to validate, then set dryRun=false to persist. If you don't already know the required fields, shopware-entity-schema will tell you. Returns validation result in dryRun mode, or the written entity data on commit. Many-to-many links (e.g. product categories) can only be added here. To remove one, use shopware-entity-delete on the mapping entity; a \"remove\" flag inside \"categories\" would be written to the category itself.",
+      "description": "Bulk write: run many upsert and delete operations, on one or several entities, in a single call, the same way as the Admin API sync endpoint. Use this, NOT shopware-entity-upsert or shopware-entity-delete, for imports and bulk changes (many records at once), and when creates, updates and deletes on different entities belong to one change, e.g. replacing the categories of many products. For one or a few records of one entity, shopware-entity-upsert and shopware-entity-delete are simpler. Always use dryRun=true (default) first: it runs every operation in one transaction and rolls it back, reports for each record whether it would be inserted, updated or deleted, checks references between the operations of the batch, and changes nothing. A field an entity does not have, or one that cannot be written, fails the call with the operation, the record and the field. Then call again with dryRun=false. Many-to-many links are removed by a delete on the mapping entity, e.g. \"product_category\" with payload [{\"productId\":\"...\",\"categoryId\":\"...\"}].",
+      "inputSchema": {
+        "properties": {
+          "dryRun": {
+            "default": true,
+            "description": "Run every operation in one transaction and report the result, then roll it back so nothing changes, not even when the last operation fails. Leave true first, then call again with false to write.",
+            "type": "boolean"
+          },
+          "indexingBehavior": {
+            "default": "",
+            "description": "How the written data is indexed, like the \"indexing-behavior\" header of the sync endpoint. Leave empty to index right away. \"use-queue-indexing\" indexes in the background through the message queue, which makes large imports faster. A dry run indexes nothing.",
+            "enum": [
+              "",
+              "use-queue-indexing"
+            ],
+            "type": "string"
+          },
+          "operations": {
+            "description": "The operations as a JSON array, in the format of the Admin API sync endpoint. Each operation is {\"entity\": \"product\", \"action\": \"upsert\" or \"delete\", \"payload\": [...]} with an optional \"key\" that names it in errors. An upsert payload is a list of records: include \"id\" to UPDATE a record, omit it to CREATE one. A delete payload is a list of primary keys, e.g. [{\"id\":\"...\"}], or for a mapping entity every key field, e.g. [{\"productId\":\"...\",\"categoryId\":\"...\"}]. A delete may use \"criteria\" instead of \"payload\", e.g. [{\"type\":\"equals\",\"field\":\"productId\",\"value\":\"...\"}], to delete every matching row. shopware-entity-schema lists the field names.",
+            "type": "string"
+          },
+          "skipTriggerFlow": {
+            "default": false,
+            "description": "Do not trigger Flow Builder flows for these writes, like the \"sw-skip-trigger-flow\" header. A dry run never triggers flows.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "operations"
+        ],
+        "type": "object"
+      },
+      "name": "shopware-entity-sync"
+    },
+    {
+      "description": "Create or update Shopware entity data, for example change the stock or description of a product. Always use dryRun=true (default) first to validate, then set dryRun=false to persist. If you don't already know the required fields, shopware-entity-schema will tell you. Returns, in dryRun mode and on commit alike, each written record with its real operation: insert, update or delete. A dry run therefore shows whether a record would be created or updated. Pass mode='create' or mode='update' to fail instead of silently doing the other. A dry-run rolls back the write and sends no webhooks, messages or flows; a plugin that reacts to the write outside these paths, for example by calling an external system directly, can still do so. A field the entity does not have, or one that cannot be written, fails the whole call with its pointer; the error suggests the closest field name. Many-to-many links (e.g. product categories) can only be added here. To remove one, use shopware-entity-delete on the mapping entity; a \"remove\" flag inside \"categories\" would be written to the category itself.",
       "inputSchema": {
         "properties": {
           "dryRun": {
@@ -425,6 +467,16 @@
           },
           "entity": {
             "description": "Entity name to write, e.g. \"product\" or \"category\". See the shopware://entities resource for the full list.",
+            "type": "string"
+          },
+          "mode": {
+            "default": "upsert",
+            "description": "upsert (default) creates or updates each record, depending on whether it exists. create fails if a record with the given id already exists, update fails if a record does not exist (or has no id). On a mismatch nothing is written.",
+            "enum": [
+              "upsert",
+              "create",
+              "update"
+            ],
             "type": "string"
           },
           "payload": {
@@ -439,6 +491,96 @@
         "type": "object"
       },
       "name": "shopware-entity-upsert"
+    },
+    {
+      "description": "Report a problem with the Shopware MCP server to the Shopware MCP team. Call this when you are stuck: a tool returned an error you could not resolve, you called the same tools in a loop without progress, no tool or toolset fits the task, a tool description or parameter was unclear and led to a wrong call, or the user asks to send feedback. Nothing is sent: the tool removes ids, emails, URLs, hosts, IP addresses and long numbers from your report and returns it with a link. Show the report and the link to the user, who reviews it and submits it with their own GitHub account. Never put customer, order or shop data into the fields.",
+      "inputSchema": {
+        "properties": {
+          "actual": {
+            "default": "",
+            "description": "What happened instead.",
+            "type": "string"
+          },
+          "category": {
+            "description": "What went wrong. \"error\": a tool error you could not resolve. \"loop\": you called the same tools repeatedly without progress. \"missing_capability\": no tool or toolset fits the task. \"unclear_tool\": a tool description or parameter was unclear and led to a wrong call. \"other\": anything else.",
+            "enum": [
+              "error",
+              "loop",
+              "missing_capability",
+              "unclear_tool",
+              "other"
+            ],
+            "type": "string"
+          },
+          "errors": {
+            "default": [],
+            "description": "The errors tools returned, at most 10. Copy the code and message of the error as you received it. Values of parameters are removed before anything is shared; only their names stay.",
+            "items": {
+              "properties": {
+                "code": {
+                  "description": "The error code, for example invalid_arguments.",
+                  "type": "string"
+                },
+                "message": {
+                  "description": "The error message as received.",
+                  "type": "string"
+                },
+                "parameters": {
+                  "description": "The parameters the error reported, as name to value.",
+                  "type": "object"
+                },
+                "tool": {
+                  "description": "The tool that returned the error.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "expected": {
+            "default": "",
+            "description": "What you expected to happen, or which tool you expected to exist.",
+            "type": "string"
+          },
+          "goal": {
+            "description": "What the user wanted to achieve, in one or two sentences and in general terms. No names, ids, addresses or other customer data.",
+            "type": "string"
+          },
+          "steps": {
+            "default": [],
+            "description": "The tool calls you made, oldest first, at most 20. Name each tool and what came of the call. Leave out the arguments.",
+            "items": {
+              "properties": {
+                "outcome": {
+                  "description": "What came of the call in a few words, for example \"empty result\" or \"error not_found\".",
+                  "type": "string"
+                },
+                "tool": {
+                  "description": "The name of a tool of this server, for example shopware-entity-search.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "tool",
+                "outcome"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "category",
+          "goal"
+        ],
+        "type": "object"
+      },
+      "name": "shopware-mcp-feedback"
     },
     {
       "description": "Upload any image or file \u2014 including product cover images \u2014 to Shopware's media library from a URL. url is the only required parameter; productId, fileName, and mediaFolderId are all optional. Call this tool immediately with just the URL whenever the user asks to upload, import, or add an image. Returns the new mediaId.",
@@ -468,7 +610,7 @@
       "name": "shopware-media-upload"
     },
     {
-      "description": "Change the state of an order, its transactions, and/or its deliveries in one call. Looks up the order by orderNumber or orderId. Provide at least one of orderAction, transactionAction, or deliveryAction. Common actions: cancel, process, complete, reopen, paid, refund, ship, retour. Always use dryRun=true (default) to preview available transitions before executing with dryRun=false. See shopware://state-machines resource for all valid states and transitions.",
+      "description": "Deprecated, use shopware-state-transition instead, which also moves transactions and deliveries and every other entity with a state machine. This tool will be removed. Change the state of an order, its transactions, and/or its deliveries in one call. Looks up the order by orderNumber or orderId. Provide at least one of orderAction, transactionAction, or deliveryAction. The transitions are applied one by one: a record that does not offer the action is skipped, and the call stops at the first transition that fails. Each is reported as applied, skipped, failed or notAttempted. Common actions: cancel, process, complete, reopen, paid, refund, ship, retour. Always use dryRun=true (default) to preview available transitions before executing with dryRun=false. See shopware://state-machines resource for all valid states and transitions.",
       "inputSchema": {
         "properties": {
           "deliveryAction": {
@@ -499,6 +641,27 @@
         "type": "object"
       },
       "name": "shopware-order-state"
+    },
+    {
+      "description": "Move records through their state machine in one call, for example set an order to paid, cancelled or shipped, complete an order, mark a transaction as paid, refund or capture a payment, ship a delivery, or move a return, a quote or a subscription on. Works for every entity that has a state machine, and a call can move several records, even of different entities. All transitions are checked first, then applied one by one: the call stops at the first failure and reports each as applied, failed or notAttempted. Always use dryRun=true (default) first: it changes nothing and returns the current state and the available transitions of each record. See the shopware://state-machines resource for all valid states and transitions.",
+      "inputSchema": {
+        "properties": {
+          "dryRun": {
+            "default": true,
+            "description": "Preview without changing anything. Leave true first, then call again with false to apply.",
+            "type": "boolean"
+          },
+          "transitions": {
+            "description": "The transitions as a JSON string: one OBJECT, or an ARRAY of objects that are applied one by one in the given order. Each object has \"entity\" (e.g. \"order\", \"order_transaction\", \"order_delivery\"), \"id\" (the record id), \"action\" (the transition, e.g. \"cancel\", \"paid\", \"refund\", \"ship\") and, only when the entity has more than one state field, \"stateField\" (the property name of the field). Example: [{\"entity\":\"order_transaction\",\"id\":\"...\",\"action\":\"paid\"},{\"entity\":\"order\",\"id\":\"...\",\"action\":\"process\"}]",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transitions"
+        ],
+        "type": "object"
+      },
+      "name": "shopware-state-transition"
     },
     {
       "description": "Read Shopware application configuration values in the core.* namespace. Pass a domain prefix (e.g. \"core.listing\") to get all keys, or a full dotted key to read a single value. For theme appearance settings (colors, logos, fonts), use shopware-theme-config instead. Optionally scope to a sales channel.",
@@ -791,6 +954,7 @@
         "shopware-entity-read",
         "shopware-entity-schema",
         "shopware-entity-search",
+        "shopware-entity-sync",
         "shopware-entity-upsert"
       ]
     },
@@ -833,11 +997,19 @@
       ]
     },
     {
-      "description": "Change the status of an order, its payment or its delivery, for example cancel, mark as paid, refund or ship. Reading orders is in the entity toolset.",
+      "description": "Deprecated, use the state toolset: it covers every state machine. Change the status of an order, its payment or its delivery, for example cancel, mark as paid, refund or ship. Reading orders is in the entity toolset.",
       "name": "order",
       "title": "Order tools",
       "tools": [
         "shopware-order-state"
+      ]
+    },
+    {
+      "description": "Move orders, payments, deliveries and every other record with a state machine to another state, for example cancel an order, mark it as paid, refund a payment or ship a delivery. Reading the records is in the entity toolset.",
+      "name": "state",
+      "title": "State tools",
+      "tools": [
+        "shopware-state-transition"
       ]
     },
     {

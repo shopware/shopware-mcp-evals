@@ -14,7 +14,7 @@ from typing import cast
 import pytest
 
 from eval.result_schema import JsonObject, as_object
-from functional import journeys
+from functional import search_ranking
 from functional.known_failures import KNOWN_FAILURES, KnownFailure, match, match_label
 from functional.reporting import Reporter, workflow_command
 
@@ -37,17 +37,16 @@ def reporter() -> Reporter:
 # ---------------------------------------------------------------------------
 # The registry itself
 # ---------------------------------------------------------------------------
-def test_second_order_entry_names_the_check_journeys_reports() -> None:
-    """Spelled out rather than imported, so this is what keeps them equal."""
-    assert any(entry.label == journeys.SECOND_ORDER_CHECK for entry in KNOWN_FAILURES)
-
-
 def test_every_entry_names_a_check_the_suite_still_has() -> None:
     """An entry for a check that was renamed or removed can never match or
     recover, so it would sit in the registry describing nothing."""
     sources = "\n".join(path.read_text() for path in FUNCTIONAL.glob("*.py") if path.name != "known_failures.py")
+    # The ranking rows build their labels from the query and the tool.
+    generated = {row.label for row in search_ranking.ROWS}
     for entry in KNOWN_FAILURES:
-        assert f'"{entry.label}"' in sources, entry.label
+        # A label holding double quotes is spelled in single ones.
+        spelled = f'"{entry.label}"' in sources or f"'{entry.label}'" in sources
+        assert entry.label in generated or spelled, entry.label
 
 
 def test_every_entry_says_what_it_waits_for() -> None:

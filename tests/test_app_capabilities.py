@@ -40,6 +40,18 @@ RESOURCE_UNFIXED = {
 }
 
 
+# What the shop answers for an app tool whose app failed, since shopware/shopware#23790.
+def app_error(message: str) -> McpResponse:
+    envelope = {"success": False, "error": message, "code": A.APP_ERROR}
+    return reply({"result": {"content": [{"type": "text", "text": json.dumps(envelope)}], "isError": True}})
+
+
+FAILED = {
+    F.BROKEN_TOOL_NAME: f'App capability "{F.BROKEN_TOOL_NAME}" failed with HTTP status 500.',
+    F.SILENT_TOOL_NAME: f'App capability "{F.SILENT_TOOL_NAME}" returned an empty response.',
+}
+
+
 def reply(body: object) -> McpResponse:
     return cast(McpResponse, body)
 
@@ -97,6 +109,7 @@ class Shop:
         prompts: list[str] | None = None,
         resources: list[str] | None = None,
         enable: object = TOOL_OK,
+        failing: dict[str, McpResponse] | None = None,
     ) -> None:
         self.tool: McpResponse | None = tool
         self.prompt: McpResponse = reply(prompt)
@@ -104,10 +117,13 @@ class Shop:
         self.prompts: list[str] = [F.PROMPT_NAME] if prompts is None else prompts
         self.resources: list[str] = [F.RESOURCE_URI] if resources is None else resources
         self.enable: McpResponse = reply(enable)
+        self.failing: dict[str, McpResponse] = failing or {}
         self.sent: list[JsonObject] = []
 
     def call(self, _session: str, tool: str, arguments: JsonObject, _endpoint: Endpoint) -> McpResponse:
         self.sent.append({"tool": tool, **arguments})
+        if tool in FAILED:
+            return self.failing.get(tool) or app_error(FAILED[tool])
         if self.tool is not None:
             return self.tool
         return tool_reply(json.dumps({"success": True, "data": {"echo": arguments["text"]}}))
@@ -172,6 +188,8 @@ def test_a_fixed_shop_passes_every_check_and_the_app_goes_again(monkeypatch: pyt
     assert list(outcomes(rep)) == [
         A.INSTALL_CHECK,
         A.TOOL_CHECK,
+        A.BROKEN_CHECK,
+        A.SILENT_CHECK,
         A.LISTED_CHECK,
         A.PROMPT_CHECK,
         A.RESOURCE_CHECK,
@@ -379,3 +397,37 @@ def test_is_envelope_needs_the_apps_text_inside() -> None:
     assert A.is_envelope(ENVELOPE)
     assert not A.is_envelope(F.RESOURCE_TEXT)
     assert not A.is_envelope("not json")
+
+
+# ---------------------------------------------------------------------------
+# An app tool whose app failed (shopware/shopware#23790)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("tool,label", [(F.BROKEN_TOOL_NAME, A.BROKEN_CHECK), (F.SILENT_TOOL_NAME, A.SILENT_CHECK)])
+def test_a_failed_app_that_reads_as_a_result_fails(monkeypatch: pytest.MonkeyPatch, tool: str, label: str) -> None:
+    """Before the fix the shop handed the app's error page, or nothing, to the client as a success."""
+    rep, _ = run(monkeypatch, Shop(failing={tool: tool_reply(F.ERROR_PAGE)}))
+
+    assert outcomes(rep)[label] == "fail"
+    assert error_of(rep, label).startswith(f"{tool} succeeded: ")
+
+
+def test_a_failed_app_with_another_code_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    other = reply(
+        {
+            "result": {
+                "content": [
+                    {"type": "text", "text": json.dumps({"success": False, "error": "x", "code": "tool_error"})}
+                ],
+                "isError": True,
+            }
+        }
+    )
+    rep, _ = run(monkeypatch, Shop(failing={F.BROKEN_TOOL_NAME: other}))
+
+    assert "failed with tool_error, expected app_error" in error_of(rep, A.BROKEN_CHECK)
+
+
+def test_an_app_error_that_carries_the_error_page_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    rep, _ = run(monkeypatch, Shop(failing={F.BROKEN_TOOL_NAME: app_error(f"failed: {F.ERROR_PAGE}")}))
+
+    assert "hands the app's error page to the client" in error_of(rep, A.BROKEN_CHECK)

@@ -62,18 +62,25 @@ models:
 
   # PROVIDER_DEFAULTS["anthropic"].
   #
-  # Checked 2026-09-02 against Anthropic's published per-model rates: $3.00 in,
-  # $15.00 out. The launch promotion ($2.00/$10.00) ran to 2026-08-31 and has
-  # expired, so the standard rate is the right one to carry. cached_input is
-  # the 0.1x cache-read rate.
+  # Checked 2026-12-09 against platform.claude.com/docs/en/about-claude/pricing:
+  # $2.00 in, $10.00 out, cache hits $0.20. The launch price that ran to
+  # 2026-08-31 "is now the standard price"; an earlier note here took it as
+  # expired and carried $3.00/$15.00. cache_write is the 5-minute rate.
   claude-sonnet-5:
-    input: 3.00
-    output: 15.00
-    cached_input: 0.30
+    input: 2.00
+    output: 10.00
+    cached_input: 0.20
+    cache_write: 2.50
+
+  # The current Sonnet, same page and date. Cache hits are half Sonnet 5's.
+  claude-sonnet-5-5:
+    input: 2.00
+    output: 10.00
+    cached_input: 0.10
+    cache_write: 2.50
 
   # The previous default, kept because `--model claude-sonnet-4-6` still
   # resolves and an unpriced model renders "unpriced" rather than failing.
-  # Same rates as its successor.
   claude-sonnet-4-6:
     input: 3.00
     output: 15.00
@@ -85,6 +92,15 @@ models:
     input: 0.0
     output: 0.0
     cached_input: 0.0
+
+  # PROVIDER_DEFAULTS["gemini"]. Paid tier, Standard, from
+  # https://aistudio.google.com/docs/pricing (read 2026-12-09). Until 2026-12-31
+  # Google charges half (0.75 / 3.75 / 0.075); this is the rate from 2027-01-01,
+  # so a December run overstates its cost twofold rather than understating it later.
+  gemini-3.8-flash:
+    input: 1.50
+    output: 7.50
+    cached_input: 0.15
 
   # A model running on the developer's own machine via LM Studio. Genuinely
   # free, so 0.0 is the true rate and not a placeholder — the run renders

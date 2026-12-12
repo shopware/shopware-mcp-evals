@@ -107,8 +107,10 @@ sequenceDiagram
   resolved (`session-store`: see [Session store](#session-store)). It installs
   Shopware at the pinned `shopware.sha` and checks the plugin repos out at their **default branch**, so
   plugin churn can turn a run red without a change here — except
-  `agentic-commerce`, which also tracks its default branch (the #154 pin this
-  line used to describe was removed once the fix landed upstream).
+  `agentic-commerce`, which is checked out at `feature/sdk-v1` (with
+  ucp-php-sdk `1.0.0-beta12`) until that branch merges, because the Store suite
+  speaks its tool shape and no longer main's. Both fallbacks sit in setup-lane
+  and go when it merges; `agentic_commerce_ref` / `ucp_sdk_ref` override them.
   The lane cannot be shared between jobs: it is a live MySQL plus a daemonised
   server. Each job pays ~140s for its own, in parallel. What that buys is a
   failure you can locate — one job failing no longer skips the rest, which used
@@ -242,7 +244,7 @@ sequenceDiagram
   another, and `mcp_init` fails if the server negotiates anything else. See
   `docs/plans/protocol-eras.md` for the matrix this is building towards.
 
-## UCP: six gates before a tool runs
+## UCP: seven gates before a tool runs
 
 All defaults, none visible in any tool description, and each fails the whole
 Store suite. In order of when they fire:
@@ -251,10 +253,11 @@ Store suite. In order of when they fire:
 |---|---|---|
 | **`APP_ENV`** | any UCP call → `internal: The tool call failed unexpectedly.` and REST 500 `Internal server error.` | **must not be `test`.** `TestAgentProfileFetcherCompilerPass` swaps the real HTTP profile fetcher for `StaticAgentProfileFetcher`, which throws `LogicException: No profile configured` unless a PHPUnit test called `setProfile()` on it. No configuration can fix this. |
 | **exposure** | profile serves `{"services":{},"capabilities":{}}` | `active: true` + `mcp` in `enabledTransports`. **Not settable from the console** — see below |
-| `signaturePolicy` | `Missing signature headers` | defaults to `strict`; `ucp:config:set --signature-policy=off` on a throwaway lane |
+| `signaturePolicy` | `Missing signature headers` | defaults to `strict`; `ucp:config:set --signature-policy=log` on a throwaway lane. The suite signs every Store request (`ucp_signing.py`), but `log` is the one policy both halves pass under: `off` skips verification, so the signed customer's order read is refused, and `strict` refuses the unsigned guest's whole journey |
 | `agentAllowlist` | `Agent profile host is not allowed` | falls back to the sales-channel domains; `--agent-allowlist=<host>` |
 | `platformAllowlist` | `Platform profile host is not allowed` | falls back to the **host of the incoming request**; `--platform-allowlist=<host>` |
-| plain http | `Plain http is only allowed when profile fetching development mode is enabled` | set `ucp_sdk.profile_fetching_development_mode: true` in `config/packages/`. The `SWAG_AGENTIC_COMMERCE_UCP_PROFILE_FETCHING_DEVELOPMENT_MODE` env var works only if it reaches the process serving the request — the daemonized server, the CLI and the runner are three different environments, so `.env.local` is not enough. `isLocalHost()` accepts `localhost`, `127.0.0.1`, `::1` and `.localhost` subdomains. |
+| plain http | `Plain http is only allowed when profile fetching development mode is enabled` | set `ucp_sdk.discovery.development_mode: true` in `config/packages/` (SDK v1; the pre-v1 root key `profile_fetching_development_mode` is now an unrecognized option that breaks the container). The `SWAG_AGENTIC_COMMERCE_UCP_PROFILE_FETCHING_DEVELOPMENT_MODE` env var works only if it reaches the process serving the request — the daemonized server, the CLI and the runner are three different environments, so `.env.local` is not enough. `isLocalHost()` accepts `localhost`, `127.0.0.1`, `::1` and `.localhost` subdomains. |
+| platform profile | `422 profile_malformed`: `The platform profile violates the UCP profile schema.` | SDK v1 validates the fetched profile against `platform_schema`, which requires `spec` **and** `schema` on every payment handler. The shop's `/.well-known/ucp` is a business profile and omits `schema`, so it cannot stand in for the agent's. `python -m ucp --public-dir <shopware>/public` publishes the suite's own as `/mcp-evals-ucp-agent.json` (setup-lane does), and `UCP-Agent` must be a bare `profile="<url>"` — a leading token is `400 invalid_profile_url` on SDK v1. |
 
 ### Exposure lives in the plugin's own table, not `system_config`
 
@@ -419,6 +422,20 @@ python -m functional.runner --endpoint store --allow-mutations
 # A local model. Reads /v1/models to record which one actually answered.
 .venv/bin/python3 -m eval.runner --provider lmstudio --discovery-concurrency 1
 
+# A second vendor next to OpenAI (Google's OpenAI-compatible endpoint, GEMINI_API_KEY).
+# Advisory and local: its rate is not comparable with the gated arms, its
+# per-fixture differences from them are the point.
+.venv/bin/python3 -m eval.runner --provider gemini --category unambiguous
+
+# Through your logged-in Claude Code CLI (no API key; bills your subscription).
+# Measures Claude Code as an MCP client, its own tool loading included, so it is
+# local and advisory: never gated, never compared with the arms above. Claude
+# Code talks to eval/claude_code_proxy.py, which forwards a call only the way the
+# runner would (dryRun forced, unsafe tools not executed) and logs it; grading
+# replays that log through the runner's own _handle_answering_call and settle.
+# Per-fixture transcripts and logs: results/claude-code-<ts>/<fixture-id>/.
+.venv/bin/python3 -m eval.claude_code --id entity_search_orders --model haiku
+
 # Unit tests (offline, no server) — reporting, runner logic, throttle retry
 .venv/bin/python3 -m pytest tests -q
 .venv/bin/python3 -m pytest tests -q --cov   # enforces the 90% branch-coverage floor
@@ -490,9 +507,11 @@ placeholders resolve through UCP instead (`STORE_PLACEHOLDER_RESOLVERS`, logic i
 `ucp.py`). `{product_id}` is a product a dry-run cart accepts, not just one the
 catalogue returns. `{cart_id}`, `{line_item_id}` and `{checkout_id}` are one cart
 and one checkout created under `--seed-lane`. Every UCP mutation the eval executes
-is a dry run, so the fixtures share them safely. A dry-run `complete_checkout`
-answers "incomplete" for an id that does not exist, so an invented checkout id
-passes without proving anything.
+is a dry run, so the fixtures share them safely. `complete_checkout` is never
+executed: on SDK v1 it has no dryRun and places the order, so it is `UNSAFE` in
+`ucp.py` and graded on selection alone. The `meta` every UCP tool requires
+(agent profile, idempotency key) is filled in by `mcp_client.mcp_call` through
+`ucp.call_arguments`, overwriting whatever the model guessed for those two.
 
 The rate is over fixtures that **ran**. Skipped ones (expected tool not
 registered) never gate. Errored ones (server 500, throttling 429) are excluded
@@ -609,7 +628,7 @@ the `Mcp-Session-Id` response header scopes toolset enablement.
 | `functional/runner.py` | v2 discovery mechanics + per-tool minimal-payload calls (`--endpoint admin\|store`) |
 | `functional/reporting.py` | Reusable pass/fail/skip harness, JSON report writer, and the per-tool health map the eval gate consumes. Skips are **recorded with a reason**, not just counted: proven-working, proven-broken and nobody-tried have to stay distinguishable |
 | `functional/known_failures.py` | Failures already filed, and what each waits for. Matched by check label and error, so a new cause on a known check still reads as new |
-| `functional/journeys.py` | The UCP buyer journey, run twice: as a guest (whose order read must be **refused** — the spec requires authentication, and the sales-channel key is shared) and as a logged-in customer (whose order read must succeed). Commits, behind `--allow-mutations` |
+| `functional/journeys.py` | The UCP buyer journey, run twice with identical requests: as an unsigned guest, whose order read must be **refused** (the spec requires authentication, and the sales-channel key is shared), and as a logged-in customer that signs, whose read must succeed. On SDK v1 the signature decides it, not the login: an order is served only to a request signed under the profile URI that placed it. Commits, behind `--allow-mutations` |
 | `functional/sessions.py` | Where the sessions live: Redis keys, TTL, endpoint separation, `DELETE`, and refusal once the key is gone. Needs `--redis-url` / `MCP_EVALS_REDIS_URL`, skips without. See [Session store](#session-store) |
 | `functional/resp.py` | The four Redis commands `sessions.py` needs, over a socket, so the check needs no Redis client library |
 | `functional/principals.py` | The allowlist matrix's throwaway integrations, users and ACL role, created through the Admin API with the suite's own key (`client_credentials` accepts `SWUA…`) and deleted in a `finally`. Also the two password users `functional/oauth.py` signs in as (`sign_in_users`). Behind `--provision-principals` |
@@ -621,9 +640,11 @@ the `Mcp-Session-Id` response header scopes toolset enablement.
 | `eval/fixtures_store.yaml` | Store API / UCP buyer-journey fixtures |
 | `eval/fixtures.yaml` | Natural language prompts mapped to expected tool names |
 | `eval/runner.py` | Discovery-mode LLM eval: finds the tool, executes it, asserts the result, allows recovery |
+| `eval/claude_code.py` / `eval/claude_code_proxy.py` | The same fixtures through the local `claude -p`, advisory. The proxy is the safety boundary (Claude Code runs its own loop, so it must never reach the shop directly); the driver grades from the proxy's log with the runner's code. `not_loaded` on a record: tools the model called before Claude Code had loaded them, refused client-side and not graded |
 | `eval/scoring.py` | Results → counts, rates and the gate verdict. Pure, and what the gate is decided by |
 | `toolclass.py` | **Read before touching execution.** May a tool be called, and how to make it safe (read-only / dry-runnable / unsafe / unclassified) |
-| `ucp.py` | Everything specific to the optional `agentic-commerce` plugin — its tool classification and the `UCP-Agent` header. Isolated so the plugin can be dropped by deleting this file; `toolclass.py` merges it in. `shopware-store-api-context` is core and deliberately stays out of it |
+| `ucp.py` | Everything specific to the optional `agentic-commerce` plugin — its tool classification and the `UCP-Agent` header. Isolated so the plugin can be dropped by deleting this file and `ucp_signing.py`; `toolclass.py` merges it in. `shopware-store-api-context` is core and deliberately stays out of it |
+| `ucp_signing.py` | RFC 9421 request signatures for the UCP agent (Ed25519, kid = JWK thumbprint), built to what ucp-php-sdk's verifier requires. The private key is `UCP_SIGNING_KEY_FILE` (default `.ucp-agent-key.pem`, gitignored); `python -m ucp` creates it or reuses it and publishes the public half in the profile's `keys`. The profile URI carries `?kid=<thumbprint>`, because the server caches a profile by URI for up to 600 s and a new key under an old URI would verify against the cached key. `mcp_client` calls one hook, `ucp.signed_headers`, for every request; `Endpoint.unsigned()` opts out |
 | `toollint.py` | Layer 0 static description checks; runs in lint.yml. Prose findings advisory; `params_undocumented` and `string_params_unconstrained` ratcheted against `tool-history/lint-budget.json` |
 | `eval/assertions.py` | `expect_result` tiers, and the line between a call the server rejected and one that returned nothing |
 | `eval/tool_scorecard.py` | Per-tool recall, **precision**, F1, confusion pairs. The half a pass rate cannot show |

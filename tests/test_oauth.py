@@ -70,8 +70,11 @@ class FakeShop:
         redirect_client: bool = True,
         app_env: str = "prod",
         in_band_failure: bool = False,
+        issuer: str = ISSUER,
     ) -> None:
         self.discovery: bool = discovery
+        # What the protected resource metadata names; "" names no server at all.
+        self.issuer: str = issuer
         # tools/call answers HTTP 200 with {"success": false} and no isError.
         self.in_band_failure: bool = in_band_failure
         self.registered: bool = registered
@@ -109,7 +112,8 @@ class FakeShop:
         if path == "/.well-known/oauth-protected-resource/api/_mcp":
             if not self.discovery:
                 return reply(404, "Not Found")
-            return reply(200, {"resource": MCP + pinned, "authorization_servers": [ISSUER]})
+            servers = [self.issuer] if self.issuer else []
+            return reply(200, {"resource": MCP + pinned, "authorization_servers": servers})
         if path == "/.well-known/oauth-authorization-server/api":
             return reply(200, {"issuer": ISSUER, "code_challenge_methods_supported": ["S256"]})
         if path == "/api/oauth/authorize/info":
@@ -262,6 +266,19 @@ def test_a_shop_without_discovery_is_one_skip_naming_the_pr(monkeypatch: pytest.
     [record] = rep.records
     assert record["label"] == O.FLOW_CHECK and record["status"] == "skipped"
     assert "shopware/shopware#21862" in record.get("reason", "")
+
+
+def test_metadata_naming_no_authorization_server_fails_one_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No issuer to derive the RFC 8414 URL from. Deriving it anyway built
+    ":///.well-known/…", which the transport could not parse, and that aborted
+    the suite instead of failing this check."""
+    shop = FakeShop(issuer="")
+    rep = run(shop, monkeypatch)
+
+    [failed] = [r for r in rep.records if r["status"] == "fail"]
+    assert failed["label"] == "authorization server metadata at the RFC 8414 URL"
+    assert "no authorization_servers" in str(failed.get("error"))
+    assert not any(path.startswith("/.well-known/oauth-authorization-server") for _, path in shop.requests)
 
 
 def test_the_whole_flow_passes_on_the_lane(monkeypatch: pytest.MonkeyPatch) -> None:

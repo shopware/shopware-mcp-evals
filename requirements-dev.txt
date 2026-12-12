@@ -11,5 +11,5 @@
 # change. Bumping any of these is a deliberate PR, the same way shopware.sha is.
 pytest>=8,<10
 pytest-cov>=6,<8
-ruff==0.16.8
-basedpyright==1.40.1
+ruff==0.17.6
+basedpyright==1.40.2

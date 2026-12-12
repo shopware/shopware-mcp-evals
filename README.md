@@ -106,6 +106,8 @@ they say; see the first bullet of `AGENTS.md` for where that line falls.
 │   └── ci/                # reusable shell helpers used by the workflow (shellcheck-linted)
 ├── eval/
 │   ├── runner.py          # Layer 2: discovery-mode LLM eval (--endpoint admin|store)
+│   ├── claude_code.py     # the same fixtures through local `claude -p`; advisory, never gated
+│   ├── claude_code_proxy.py  # stdio MCP proxy Claude Code talks to: dryRun forced, unsafe not run, every call logged
 │   ├── result_schema.py   # the TypedDicts every JSON shape here is read through
 │   ├── preflight.py       # can the UCP tools execute at all, and if not which gate refused
 │   ├── scoring.py         # results → counts, rates and the gate verdict (pure)
@@ -300,15 +302,27 @@ journey passes on it. It is graded on `code` and `severity` (`not_found` /
 failure naming what it costs.
 
 **As a customer**, a real account is logged in through the Store API and its
-context token sent as `sw-context-token` — and, crucially, as `cart_id` on
-`checkout.create`. That second part is measured, not documented:
-`ShopwareCheckoutAdapter::createCheckout` uses `cartId ?? generate()` as its
-Shopware context token, so *the header alone does not reach the checkout*. With
-the header and no `cart_id`, every step still passes and the order lands on a
-freshly registered guest (verified in the database: `customer.guest = 1`), while
-`order-get` — the one operation that does read the header — looks in the real
-customer's orders and finds nothing. With `cart_id`, the order is the customer's
-own and reads back.
+context token sent as `sw-context-token`, and every request is **signed** (RFC
+9421, Ed25519, `ucp_signing.py`) with the key the agent's profile publishes in
+`keys`. On SDK v1 (the `feature/sdk-v1` branch CI checks out) the signature is
+what reads the order back, not the login, measured on a lane: the order
+remembers `sha256(profile URI)` at completion, and `get_order` serves it only to
+a request whose signature verifies against a key in the profile at that URI
+(`ShopwareOrderProvider::isSignedBy`). The guest shops unsigned, so it is
+refused the same order; the customer, whose platform placed it, reads it back.
+Both send identical requests apart from the signature. `cart_id` no longer
+carries the customer's token (it answers `Cart "<token>" was not found`), and
+each `create_checkout` mints its own checkout, so a returning buyer orders again
+with nothing but line items (the `Completed checkout sessions cannot be updated`
+refusal of [agentic-commerce#163](https://github.com/shopware/agentic-commerce/issues/163)
+no longer occurs).
+
+`python -m ucp --public-dir ...` creates the key (`UCP_SIGNING_KEY_FILE`,
+default `.ucp-agent-key.pem`, gitignored) or reuses it, and the profile URI
+carries `?kid=<thumbprint>`: the server caches a fetched profile by URI for up
+to 600 s, so a new key under an unchanged URI would verify against the cached
+old one. The lane has to run signaturePolicy `log`: `off` skips verification,
+so nothing reads back, and `strict` refuses the unsigned guest outright.
 
 One more measurement, because it decides how the run starts: **Shopware hands the
 same context token back on every login** for one customer, and against a plugin
@@ -812,9 +826,54 @@ Three things about a local lane, each of which cost a debugging session:
 - **The UCP profile URI is fetched by the *server*.** It must name a host:port
   the server can reach, which a host-mapped port is not: a shop published on
   `:8088` through a proxy listens on `:8000` inside its own container. Set
-  `UCP_PROFILE_URI` accordingly.
+  `UCP_PROFILE_URI` accordingly, e.g.
+  `http://localhost:8000/mcp-evals-ucp-agent.json`.
+- **The profile is the suite's own, not the shop's.** UCP SDK v1 validates the
+  fetched document as a *platform* profile, and the shop's `/.well-known/ucp`
+  is a business profile that fails it with `422 profile_malformed` (its offline
+  payment handlers carry no `schema`). `python -m ucp --public-dir
+  <shopware>/public` writes the agent profile into the shop's document root at
+  the shop's UCP version; `trunk-lane.sh` does it when `SHOPWARE_PUBLIC_DIR` is
+  set, setup-lane always does.
 - **The journey commits.** Never point `--allow-mutations` at a shop you care
   about.
+
+### Through Claude Code
+
+```bash
+python -m eval.claude_code --id entity_search_orders --model haiku
+python -m eval.claude_code --category unambiguous          # sonnet by default
+python -m eval.claude_code --endpoint store --concurrency 2
+```
+
+Runs each fixture as one `claude -p` with your logged-in Claude Code (no API
+key; it bills your subscription, so concurrency defaults to 1). It measures
+Claude **as driven by Claude Code acting as an MCP client**: Claude Code's own
+system around the model, its tool loading, whether it re-reads `tools/list`
+after `shopware-toolset-enable`, when it stops. That is a different quantity from
+the gated arms, where this repo's loop hands the model tools one turn at a time,
+so the rate is never compared with theirs and never gates. Read it per fixture.
+
+Claude Code is never pointed at the shop. `eval/claude_code_proxy.py` is a stdio
+MCP server between the two that forwards a call only the way the runner would
+make it: `dryRun` forced on a dry-runnable tool, an unsafe or unclassified one
+not forwarded at all (Claude is told it was recorded). It logs every call, and
+the fixture is graded from that log by the runner's own code
+(`_handle_answering_call`, `settle`), so a pass means what it means there.
+`--strict-mcp-config`, `--tools ""` and `--setting-sources ""` keep your own MCP
+servers, built-in tools, settings and hooks out of the run, and it runs in a
+temporary directory so this repository's AGENTS.md, which names every tool, is
+not picked up. The context
+prompt is the runner's (`--context-prompts`), sent as the system prompt.
+
+What it records beyond the runner's fields: `not_loaded`, the tools the model
+called before Claude Code had loaded them. Claude Code refuses those itself
+(`No such tool available`) and they never reach the server: measured on 2.1.337,
+a model that finds a tool through `shopware-tool-search` often calls it straight
+away, gets refused, and enables its toolset after. Each fixture's transcript and
+proxy log stay in `results/claude-code-<ts>/<fixture-id>/`, the report in
+`results/eval-claude-code-<model>-<ts>.json`. The cost is reported as unpriced:
+the subscription has no per-token price.
 
 ## Context prompts
 
@@ -848,6 +907,11 @@ procedure, without which no area is reachable and every arm would fail for a
 reason unrelated to the prompt under test. The job summary reports what the
 prompts bought in points, and a per-area table across sets — which is where
 "does an irrelevant prompt hurt" shows up.
+
+A prompt that no owner prefix in `ownership.py` reaches, such as the
+`McpHelloWorld-usage-guide` of an app installed for a manual test, is one CI
+never sends. The runner warns when it sends one, and under CI it stops before
+any model is called. Deactivate what serves it, or narrow the set.
 
 ## Scope
 

@@ -48,9 +48,10 @@ from functional.checks import (
     ToolCheck,
 )
 from functional.customer import CustomerUnavailable, provision
-from functional.journeys import ORDER_GET, Persona, run_second_order, run_ucp_journey
+from functional.journeys import ORDER_GET, SECOND_ORDER_CHECK, Persona, run_second_order, run_ucp_journey
 from functional.large_results import NO_STORE_OFFLOAD, verify_large_results
 from functional.oauth import verify_oauth_flow
+from functional.principal_scopes import verify_principal_scopes
 from functional.principals import (
     PROBE_ARGS,
     PROBE_TOOL,
@@ -62,9 +63,12 @@ from functional.principals import (
 )
 from functional.reporting import LANES, Reporter, workflow_command
 from functional.result_format import ADMIN_PROBES, STORE_PROBES, verify_result_format
+from functional.search_corpus import verify_search_corpus
+from functional.search_ranking import verify_search_ranking
 from functional.session_binding import verify_session_binding
 from functional.stateless import verify_stateless_era
 from functional.tool_annotations import verify_tool_annotations
+from functional.writes import verify_writes
 from mcp_client import (
     ALL_TOOLSETS,
     BASE,
@@ -261,6 +265,24 @@ def _ucp_default_published(session: str, endpoint: Endpoint) -> frozenset[str]:
     (shopware/agentic-commerce#261) on they sit in the `ucp` toolset, and none do."""
     in_toolsets = {tool for ts in load_toolsets(session, endpoint) for tool in ts.get("tools", [])}
     return frozenset(ucp.all_classified()) - in_toolsets
+
+
+def _core_default_published(endpoint: Endpoint) -> frozenset[str]:
+    """What the server publishes next to the meta-tools: reachable with
+    `?toolsets=all`, yet in no toolset.
+
+    Read off the server rather than listed here, because it changes with the
+    build: `shopware-mcp-feedback` sits there from shopware/shopware#23707 on,
+    an older build (the pinned trunk) publishes nothing but the meta-tools, and
+    `shopware.mcp.feedback_tool_enabled: false` removes it again. A deferred
+    tool leaking onto the default surface is still caught: it belongs to a
+    toolset, so it is not in this set."""
+    session, _ = mcp_init(endpoint=endpoint)
+    in_toolsets = {tool for ts in load_toolsets(session, endpoint) for tool in ts.get("tools", [])}
+    pinned = endpoint.with_toolsets(ALL_TOOLSETS)
+    pinned_session, _ = mcp_init(endpoint=pinned)
+    reach = {t.get("name", "") for t in mcp_tools_list_all(pinned_session, endpoint=pinned)}
+    return frozenset(reach - in_toolsets - META_TOOLS)
 
 
 # The server before shopware/shopware#21772: the pin changes what tools/list
@@ -671,7 +693,13 @@ def verify_admin_toolsets(rep: Reporter, session: str, endpoint: Endpoint) -> tu
     return entity_toolset, toolsets
 
 
-def verify_admin_discovery(rep: Reporter, endpoint: Endpoint, entity_toolset: str, toolsets: list[Toolset]) -> None:
+def verify_admin_discovery(
+    rep: Reporter,
+    endpoint: Endpoint,
+    entity_toolset: str,
+    toolsets: list[Toolset],
+    also_expected: frozenset[str] = NO_EXTRA_DEFAULT_TOOLS,
+) -> None:
     """Admin discovery mechanics: enable/isolation, deferred-callable,
     tool-search behavior, unknown-toolset rejection, activate-all completeness."""
     rep.section("v2: Discovery mechanics")
@@ -757,7 +785,7 @@ def verify_admin_discovery(rep: Reporter, endpoint: Endpoint, entity_toolset: st
         rep.check_fail("activate all toolsets", f"only {enabled_count}/{len(names_all)} enable calls succeeded")
 
     union_tools = {tool for ts in toolsets for tool in ts.get("tools", [])}
-    expected_full = META_TOOLS | union_tools
+    expected_full = META_TOOLS | also_expected | union_tools
     advertised_full = _advertised(rep, session_all, endpoint, "tools/list pagination after activate-all")
     if advertised_full is None:
         return
@@ -767,7 +795,7 @@ def verify_admin_discovery(rep: Reporter, endpoint: Endpoint, entity_toolset: st
     if not missing and not extra:
         rep.check_pass(
             f"all tools reachable: {len(advertised_set)}/{len(expected_full)} advertised after "
-            f"activating every toolset (3 meta + {len(union_tools)} toolset tools)"
+            f"activating every toolset ({len(META_TOOLS | also_expected)} default + {len(union_tools)} toolset tools)"
         )
     else:
         rep.check_fail(
@@ -1043,6 +1071,12 @@ class Catalogue:
     prompts: set[str]
     searched: set[str]
 
+    @property
+    def published_by_default(self) -> frozenset[str]:
+        """Tools in no toolset besides the meta-tools; see _core_default_published."""
+        in_toolsets = {tool for tools in self.toolsets.values() for tool in tools}
+        return frozenset(self.tools - in_toolsets - META_TOOLS)
+
     def toolset_of(self, tool: str) -> str:
         return next((name for name, tools in sorted(self.toolsets.items()) if tool in tools), "")
 
@@ -1142,8 +1176,16 @@ def _verify_principal(rep: Reporter, principal: Principal, cat: Catalogue, suite
     probe_toolset = cat.toolset_of(PROBE_TOOL)
     control = cat.control_tool()
     try:
+        pinned = endpoint.with_toolsets(ALL_TOOLSETS)
+        pinned_session, _ = mcp_init(endpoint=pinned)
+        reach = {t.get("name", "") for t in mcp_tools_list_all(pinned_session, endpoint=pinned)}
+
+        # The meta-tools, plus what the server publishes beside them as far as
+        # this principal's allowlist reaches it: the feedback tool for "All" and
+        # an administrator, nothing for an unset or a two-tool allowlist.
+        default = META_TOOLS | (cat.published_by_default & reach)
         advertised = set(_advertised(rep, session, endpoint, f"allowlist: {who} tools/list") or ())
-        check(advertised == META_TOOLS, "is advertised only the meta-tools by default", f"saw {_names(advertised)}")
+        check(advertised == default, "is advertised only the default surface", _diff(default, advertised))
 
         listed = {ts["name"] for ts in mcp_toolsets_list(session, endpoint=endpoint)}
         if expect == "blocked":
@@ -1167,9 +1209,6 @@ def _verify_principal(rep: Reporter, principal: Principal, cat: Catalogue, suite
         else:
             check(not enable_error, f"can enable {probe_toolset}", enable_error[:120])
 
-        pinned = endpoint.with_toolsets(ALL_TOOLSETS)
-        pinned_session, _ = mcp_init(endpoint=pinned)
-        reach = {t.get("name", "") for t in mcp_tools_list_all(pinned_session, endpoint=pinned)}
         if expect == "blocked":
             check(reach == META_TOOLS, "reaches only the meta-tools with ?toolsets=all", f"reached {_names(reach)}")
         elif expect == "all":
@@ -1328,14 +1367,19 @@ def compares_revisions(rep: Reporter, endpoint: Endpoint) -> bool:
 
 def run_admin(rep: Reporter, endpoint: Endpoint, args: argparse.Namespace, session: str) -> None:
     verify_allowlist_matrix(rep, endpoint, provision=cast(bool, args.provision_principals))
-    verify_default_surface(rep, session, endpoint)
-    verify_connect_time_toolsets(rep, endpoint)
+    published = _core_default_published(endpoint)
+    verify_default_surface(rep, session, endpoint, also_expected=published)
+    verify_connect_time_toolsets(rep, endpoint, also_expected=published)
     entity_toolset, toolsets = verify_admin_toolsets(rep, session, endpoint)
-    verify_admin_discovery(rep, endpoint, entity_toolset, toolsets)
+    verify_admin_discovery(rep, endpoint, entity_toolset, toolsets, also_expected=published)
     schema_session, _ = mcp_init(endpoint=endpoint)
     verify_tool_schemas(rep, schema_session, endpoint)
+    verify_writes(rep, endpoint)
+    verify_search_ranking(rep, endpoint)
+    verify_search_corpus(rep, endpoint)
     verify_tool_annotations(rep, endpoint)
     verify_session_binding(rep, endpoint, provision=cast(bool, args.provision_principals))
+    verify_principal_scopes(rep, endpoint, provision=cast(bool, args.provision_principals))
     if compares_revisions(rep, endpoint):
         verify_result_format(rep, endpoint, ADMIN_PROBES)
         verify_large_results(rep, endpoint, provision=cast(bool, args.provision_principals))
@@ -1458,12 +1502,13 @@ def run_store(rep: Reporter, endpoint: Endpoint, session: str, allow_mutations: 
     enable_all_toolsets(journey_session, endpoint=endpoint)
     run_ucp_journey(rep, journey_session, endpoint, allow_mutations=allow_mutations)
 
-    # --- the same journey, as a real customer ---
+    # --- the same journey, as a real customer that signs ---
     #
-    # The guest flow cannot read its own order back — correctly, and the journey
-    # asserts that refusal. So without this half, nothing in the suite ever proves
-    # order-get returns an order at all, and its fixtures would be graded on a
-    # tool that has only ever said no.
+    # The unsigned guest cannot read its own order back — correctly, and the
+    # journey asserts that refusal. So without this half, nothing in the suite
+    # ever proves get_order returns an order at all. It reads back because this
+    # agent signs (journeys.Persona), and it is where a returning buyer places a
+    # second order.
     rep.section("UCP buyer journey — authenticated customer")
     run_customer_journey(rep, endpoint, allow_mutations)
 
@@ -1471,10 +1516,10 @@ def run_store(rep: Reporter, endpoint: Endpoint, session: str, allow_mutations: 
 def run_customer_journey(rep: Reporter, endpoint: Endpoint, allow_mutations: bool) -> None:
     """The journey again, logged in as a real customer.
 
-    A failure to provision is reported against `order-get` specifically, not
-    against every tool the journey touches: the guest run already proved those
-    work, and the read-back is the only coverage this half is uniquely
-    responsible for. `skipped` outranks `pass` in the health map, so order-get
+    A failure to provision is reported against the order read-back and the second
+    order, not against every tool the journey touches: the guest run already
+    proved those work, and the read-back is the coverage this half is uniquely
+    responsible for. `skipped` outranks `pass` in the health map, so get_order
     then reads as "nobody proved it works", which is exactly true.
     """
     if not allow_mutations:
@@ -1486,6 +1531,7 @@ def run_customer_journey(rep: Reporter, endpoint: Endpoint, allow_mutations: boo
     except CustomerUnavailable as exc:
         rep.skip(f"customer journey: {exc}")
         rep.tool_skip(ORDER_GET, f"{ORDER_GET} (customer: read the placed order back)", f"read-back unproven: {exc}")
+        rep.check_skip(SECOND_ORDER_CHECK, f"no customer to order as: {exc}")
         return
 
     rep.info(f"  shopping as {email}")
@@ -1502,7 +1548,7 @@ def run_customer_journey(rep: Reporter, endpoint: Endpoint, allow_mutations: boo
         session,
         customer_endpoint,
         allow_mutations=allow_mutations,
-        persona=Persona("customer", context_token),
+        persona=Persona("customer"),
     )
 
     # Ordering once is the easy half. A buyer who comes back is the half that has

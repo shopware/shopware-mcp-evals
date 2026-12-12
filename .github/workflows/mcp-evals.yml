@@ -72,11 +72,11 @@ on:
         required: false
         default: ''
       agentic_commerce_ref:
-        description: 'shopware/agentic-commerce ref (used when the Store suite runs). Default: empty = the repo default branch (latest).'
+        description: 'shopware/agentic-commerce ref (used when the Store suite runs). Default: empty = feature/sdk-v1 until it merges (see setup-lane), then the repo default branch.'
         required: false
         default: ''
       ucp_sdk_ref:
-        description: 'ucp-php-sdk Composer constraint, e.g. 0.0.5 or >=0.0.5 <0.1.0. Default: >=0.0.5 <0.1.0, the release whose oneOf failures name the branch and the missing field — the difference between "$ must match exactly one allowed schema" and being told order_confirmation lacks permalink_url. Use a RANGE, not a caret: on a 0.0.x package Composer pins the patch, so ^0.0.5 excludes 0.0.6. No longer a git ref — the SDK comes from Packagist.'
+        description: 'ucp-php-sdk Composer constraint, e.g. 1.0.0-beta12 or >=0.0.5 <0.1.0. Default: 1.0.0-beta12, what agentic-commerce feature/sdk-v1 (the default plugin ref until it merges) requires exactly; it has to match the plugin ref in use. Use a RANGE, not a caret, for 0.0.x: Composer pins the patch there, so ^0.0.5 excludes 0.0.6. No longer a git ref — the SDK comes from Packagist.'
         required: false
         default: ''
       run_store:
@@ -540,7 +540,9 @@ jobs:
             fi
 
             echo "--- can the profile URI actually be fetched? ---"
-            profile="${APP_URL}/.well-known/ucp"
+            # The URI preflight printed, which is the one ucp.agent_header sends:
+            # the agent profile setup-lane publishes, not the shop's own.
+            profile="${profile_uri:-${APP_URL}/mcp-evals-ucp-agent.json}"
             code=$(curl -s -o /tmp/profile.json -w '%{http_code}' --max-time 10 "${profile}" || echo "000")
             echo "GET ${profile} -> ${code}"
             [ "${code}" = "200" ] && head -c 300 /tmp/profile.json && echo
@@ -563,7 +565,7 @@ jobs:
             rest_out=$(curl -sS -X POST "${rest}" \
               -H 'Content-Type: application/json' \
               -H "sw-access-key: ${SW_SC_ACCESS_KEY}" \
-              -H "UCP-Agent: shopware-mcp-evals profile=\"${APP_URL}/.well-known/ucp\"" \
+              -H "UCP-Agent: profile=\"${profile}\"" \
               -d '{"query":"test","limit":5}' \
               -w '\nHTTP %{http_code}' --max-time 20 2>&1 || true)
             echo "${rest_out}" | head -c 800

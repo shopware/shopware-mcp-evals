@@ -45,7 +45,6 @@ from eval.result_schema import FixtureResult, TierBucket
 # against the committed Store snapshot, so the two cannot drift apart in silence.
 UCP_TOOLS = frozenset(
     {
-        "apply_discount",
         "cancel_cart",
         "cancel_checkout",
         "complete_checkout",
@@ -54,6 +53,7 @@ UCP_TOOLS = frozenset(
         "get_cart",
         "get_checkout",
         "get_order",
+        "get_product",
         "lookup_catalog",
         "search_catalog",
         "update_cart",

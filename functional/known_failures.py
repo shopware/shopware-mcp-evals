@@ -48,23 +48,7 @@ class KnownFailure:
         return f"Known: {self.issue} ({self.url}), waiting for {self.waiting_for}. {self.why}"
 
 
-KNOWN_FAILURES: tuple[KnownFailure, ...] = (
-    KnownFailure(
-        # functional/journeys.py SECOND_ORDER_CHECK. Spelled out rather than
-        # imported, because journeys imports the reporter that imports this;
-        # tests/test_known_failures.py holds the two together.
-        label="a signed-in buyer can place a second order",
-        error="Completed checkout sessions cannot be updated",
-        issue="shopware/agentic-commerce#163",
-        url="https://github.com/shopware/agentic-commerce/issues/163",
-        waiting_for="a fix in agentic-commerce",
-        why=(
-            "Shopware retires the checkout id at completion and the plugin never hands out "
-            "its successor, so a returning buyer only holds a dead id. It fails on every "
-            "lane and every protocol revision."
-        ),
-    ),
-)
+KNOWN_FAILURES: tuple[KnownFailure, ...] = ()
 
 
 def match(label: str, error: str, known: tuple[KnownFailure, ...] = KNOWN_FAILURES) -> KnownFailure | None:

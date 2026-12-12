@@ -61,6 +61,8 @@ def test_the_capability_names_match_the_manifest() -> None:
     """The check calls them by the name Shopware derives: `<app>-<name>`."""
     mcp = (F.TEMPLATE / "Resources" / "mcp.xml").read_text()
     assert f'name="{F.TOOL_NAME.removeprefix(F.APP_NAME + "-")}"' in mcp
+    assert f'name="{F.BROKEN_TOOL_NAME.removeprefix(F.APP_NAME + "-")}" url="{{{{BASE_URL}}}}/broken"' in mcp
+    assert f'name="{F.SILENT_TOOL_NAME.removeprefix(F.APP_NAME + "-")}" url="{{{{BASE_URL}}}}/silent"' in mcp
     assert f'name="{F.PROMPT_NAME.removeprefix(F.APP_NAME + "-")}"' in mcp
     assert f'mime-type="{F.RESOURCE_MIME_TYPE}"' in mcp
 
@@ -146,6 +148,25 @@ def test_a_body_that_is_not_json_is_recorded_without_one(server: F.AppServer) ->
 
     assert json_of(response) == {"success": True, "data": {"echo": None}}
     assert server.state.seen("/tool")[0].body is None
+
+
+def test_the_broken_tool_answers_an_html_error_page(server: F.AppServer) -> None:
+    response = post(server, "/broken", {"arguments": {}})
+
+    assert response.status_code == 500
+    assert response.headers["Content-Type"] == "text/html"
+    assert response.text == F.ERROR_PAGE
+
+
+def test_the_silent_tool_answers_an_empty_body(server: F.AppServer) -> None:
+    response = post(server, "/silent", {"arguments": {}})
+
+    assert response.status_code == 200
+    assert response.content == b""
+
+
+def test_an_unsigned_call_to_a_failing_tool_is_still_refused(server: F.AppServer) -> None:
+    assert post(server, "/broken", {}, secret="wrong").status_code == 401
 
 
 def test_an_unsigned_call_is_refused(server: F.AppServer) -> None:

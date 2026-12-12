@@ -222,6 +222,8 @@ def test_the_entity_resolvers_ask_core_entity_search(monkeypatch: pytest.MonkeyP
     assert E.PLACEHOLDER_RESOLVERS["product_id"](EP) == "product-1"
     assert E.PLACEHOLDER_RESOLVERS["customer_id"](EP) == "customer-1"
     assert E.PLACEHOLDER_RESOLVERS["order_id"](EP) == "order-1"
+    assert E.PLACEHOLDER_RESOLVERS["order_transaction_id"](EP) == "order_transaction-1"
+    assert E.PLACEHOLDER_RESOLVERS["order_delivery_id"](EP) == "order_delivery-1"
 
 
 def test_an_entity_resolver_returns_none_on_an_empty_shop(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -518,6 +520,13 @@ def test_main_returns_one_on_a_configuration_error(
 # ---------------------------------------------------------------------------
 # run_suite startup against the REAL fixture files
 # ---------------------------------------------------------------------------
+# The lane-id resolvers open a session on the server in .env. With a lane running,
+# the fake credentials soon hit its login rate limit, and every resolver then
+# sleeps through the 429 retries for minutes. CI has no server, so stub the
+# session the way CI sees it: the resolvers degrade and their fixtures skip.
+NO_LANE = raiser(ConnectionError("Connection refused"))
+
+
 def test_startup_survives_the_real_fixtures_including_negatives(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
@@ -540,6 +549,7 @@ def test_startup_survives_the_real_fixtures_including_negatives(
     # Deliberately a partial catalogue: the absent-tool report is the code under
     # test, so it has to actually have something to report.
     monkeypatch.setattr(E, "probe_catalogue", const({"shopware-entity-search"}))
+    monkeypatch.setattr(E, "mcp_init", NO_LANE)
 
     graded: list[Fixture] = []
 
@@ -567,6 +577,7 @@ def test_startup_survives_the_real_store_fixtures(
     monkeypatch.setattr(E, "build_client", const(object()))
     monkeypatch.setattr(E, "fetch_system_prompt", prompt_stub)
     monkeypatch.setattr(E, "probe_catalogue", const(set[str]()))
+    monkeypatch.setattr(E, "mcp_init", NO_LANE)
     monkeypatch.setattr(E, "run_discovery_pass", const(list[FixtureResult]()))
 
     code = E.run_suite(args(provider="openai", endpoint="store", output=str(tmp_path / "s.json")))

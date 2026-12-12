@@ -415,6 +415,68 @@ def another_principal(api: AdminApi) -> Generator[Principal]:
         _delete(api, created)
 
 
+# The entity the write-privilege principals are scoped to: its records need
+# nothing but a name and a rate, so a dry run of a new one passes validation.
+WRITE_ENTITY = "tax"
+# The concrete URI the resource-allowlist principal is granted: one entity of the
+# OpenAPI entity template.
+SCOPED_RESOURCE = "shopware://openapi/admin/entity/product"
+
+
+@dataclass(frozen=True)
+class Scoped:
+    """Principals that differ in one privilege or one resource, for the checks of
+    what a write needs (functional/principal_scopes.py).
+
+    The write principals are integrations held to a role and allowlisted
+    everything, so only the role decides. The resource principals are flagged
+    admin, so only the resource allowlist decides."""
+
+    create_only: Principal
+    update_only: Principal
+    neither: Principal
+    both: Principal
+    one_resource: Principal
+    no_resource: Principal
+
+
+@contextmanager
+def scoped_principals(api: AdminApi) -> Generator[Scoped]:
+    """Create the principals of `Scoped`, yield them, and delete them again whatever happens."""
+    created = _Created()
+    run = secrets.token_hex(3)
+    try:
+        everything = full_selection(api)
+        name = f"mcp-evals-{run}"
+
+        def held_to(kind: str, privileges: list[str]) -> Principal:
+            role_id = secrets.token_hex(16)
+            api.call("POST", "/api/acl-role", {"id": role_id, "name": f"{name}-{kind}", "privileges": privileges})
+            created.add(f"/api/acl-role/{role_id}")
+            return _integration(api, created, f"{name}-integration-{kind}", everything, "all", role_id)
+
+        def resources(kind: str, uris: list[str]) -> Principal:
+            allowlist: JsonObject = {
+                "tools": everything["tools"],
+                "resources": list(uris),
+                "prompts": everything["prompts"],
+            }
+            return _integration(api, created, f"{name}-integration-{kind}", allowlist, "all")
+
+        entity = WRITE_ENTITY
+        yield Scoped(
+            create_only=held_to(f"{entity}-create", [f"{entity}:create"]),
+            update_only=held_to(f"{entity}-update", [f"{entity}:update"]),
+            # Holds read, so a refusal cannot be about seeing the table.
+            neither=held_to(f"{entity}-read", [f"{entity}:read"]),
+            both=held_to(f"{entity}-write", [f"{entity}:read", f"{entity}:create", f"{entity}:update"]),
+            one_resource=resources("one-resource", [SCOPED_RESOURCE]),
+            no_resource=resources("no-resource", []),
+        )
+    finally:
+        _delete(api, created)
+
+
 def _delete(api: AdminApi, created: _Created) -> None:
     # Users before the role they hold; the list is already newest-first.
     for path in created.paths:

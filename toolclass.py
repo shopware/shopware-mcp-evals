@@ -26,8 +26,9 @@ them server-side is what would fix that.
 
 The Store endpoint used to be almost entirely unsafe for a different reason —
 there was no snapshot to read schemas from, so anything that might mutate was
-guessed unsafe. The plugin has since added dryRun to exactly its mutating tools,
-so that guess is gone and only the three admin tools above remain.
+guessed unsafe. The plugin has since added dryRun to its mutating tools, so that
+guess is gone. One went back: on SDK v1 `complete_checkout` places the order with
+no dryRun (see ucp.UNSAFE), so the eval grades it on selection alone.
 
 A tool in none of the three sets is not executed either — an unclassified tool
 is loud (tests/test_toolclass.py fails on it) rather than quietly assumed safe.
@@ -48,8 +49,10 @@ CORE_DRY_RUNNABLE = frozenset(
         "merchant-cart-checkout",
         "merchant-product-create",
         "shopware-entity-delete",
+        "shopware-entity-sync",
         "shopware-entity-upsert",
         "shopware-order-state",
+        "shopware-state-transition",
         "shopware-system-config-write",
         "shopware-theme-config",
     }
@@ -76,6 +79,7 @@ CORE_READ_ONLY = frozenset(
         "shopware-entity-read",
         "shopware-entity-schema",
         "shopware-entity-search",
+        "shopware-mcp-feedback",  # returns a scrubbed report and a link; sends nothing
         "shopware-system-config-read",
         "shopware-tool-search",
         "shopware-toolset-enable",

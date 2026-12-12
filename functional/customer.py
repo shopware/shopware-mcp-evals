@@ -72,8 +72,8 @@ def provision(base_url: str, access_key: str) -> tuple[str, str]:
     """Log the journey's customer in, registering it first if it does not exist.
 
     Returns `(email, context_token)`. The token is the Shopware context token to
-    send as `sw-context-token`, which is what makes the checkout belong to this
-    customer — see `functional.journeys.Persona`.
+    send as `sw-context-token`. Since SDK v1 it reaches neither the checkout nor
+    the order — see `functional.journeys.Persona`.
     """
     email = os.environ.get(EMAIL_ENV, "") or DEFAULT_EMAIL
     password = os.environ.get(PASSWORD_ENV, "") or DEFAULT_PASSWORD

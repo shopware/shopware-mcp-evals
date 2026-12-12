@@ -303,17 +303,13 @@ runs:
       uses: actions/checkout@v7
       with:
         repository: shopware/agentic-commerce
-        # No pin: #154 (in-band tool errors + dryRun) and #155 (checkout-complete
-        # payment, schema-valid discount responses) are both merged to main, so
-        # the default branch is what we want. An empty ref means "the repo default
-        # branch", which also survives a rename.
-        #
-        # #155 is what should clear the two remaining functional-store failures —
-        # `checkout.complete.request ($.payment is required)` and
-        # `discount.apply.response ($ must match exactly one allowed schema)` —
-        # and with them the cascading `order-get` skip, since that only skipped
-        # for want of an order_id.
-        ref: ${{ github.event.inputs.agentic_commerce_ref }}
+        # `feature/sdk-v1` until it merges: the Store suite is written against
+        # that branch's tool shape (ucp-php-sdk 1.0.0-beta12, UCP 2026-08-25:
+        # `meta` plus a body object on every tool, get_product, no apply_discount,
+        # no dryRun on complete_checkout) and no longer speaks main's. Drop the
+        # fallback, and the SDK constraint's below, once sdk-v1 is merged; an
+        # empty ref then means the default branch again.
+        ref: ${{ github.event.inputs.agentic_commerce_ref || 'feature/sdk-v1' }}
         token: ${{ inputs.plugins_pat }}
         path: shopware/custom/plugins/SwagAgenticCommerce
         fetch-depth: 1
@@ -355,10 +351,11 @@ runs:
         # bundle's `^0.0.2` on core (ucp-php-sdk#110), the SDK 0.0.4 floor bump
         # (ucp-php-sdk#113), and here. Ranges do not have this failure mode.
         #
-        # The floor tracks the plugin's, which is now 0.0.5
-        # (agentic-commerce#167): a lower constraint here is unsatisfiable
-        # alongside it, so this value is not free to lag behind.
-        UCP_SDK_CONSTRAINT: ${{ github.event.inputs.ucp_sdk_ref || '>=0.0.5 <0.1.0' }}
+        # The default tracks the plugin's own requirement, and is not free to lag
+        # behind it: anything else is unsatisfiable alongside it. `feature/sdk-v1`
+        # (checked out above by default) pins exactly 1.0.0-beta12. Back to a
+        # range once sdk-v1 is merged and the plugin declares one.
+        UCP_SDK_CONSTRAINT: ${{ github.event.inputs.ucp_sdk_ref || '1.0.0-beta12' }}
         SESSION_STORE: ${{ inputs.session_store }}
         REDIS_URL: ${{ inputs.redis_url }}
         FEATURE_FLAGS: ${{ inputs.feature_flags }}
@@ -406,9 +403,12 @@ runs:
           # The SDK constraint is required explicitly alongside the plugin, so the
           # resolver has to satisfy it rather than settling for whatever the
           # plugin's own floor allows. This is also what `ucp_sdk_ref` now
-          # controls.
+          # controls. `core` is named too because a pre-release is only allowed
+          # where the root asks for it: shopware/shopware's composer.json sets no
+          # minimum-stability, and core reaches the lane through the bundle.
           if composer require shopware/agentic-commerce:@dev \
             "ucp-php-sdk/symfony-bundle:${UCP_SDK_CONSTRAINT}" \
+            "ucp-php-sdk/core:${UCP_SDK_CONSTRAINT}" \
             --no-interaction --no-scripts; then
             STORE_PLUGIN_OK=true
           else
@@ -430,17 +430,13 @@ runs:
         if [ "${STORE_PLUGIN_OK}" = "true" ]; then
           SDK_VERSION=$(composer show ucp-php-sdk/core --no-interaction 2>/dev/null \
             | sed -n 's/^versions *: *\**//p' | head -1)
-          # The message says what the version RULES OUT, not what it proves. It
-          # used to read "a store failure reported as `internal` is therefore NOT
-          # the profile fetch", which overreached: APP_ENV=test produced
-          # `internal` too, from StaticAgentProfileFetcher, and that inference
-          # invited the wrong conclusion for several runs.
-          if [ -f vendor/ucp-php-sdk/core/src/Exception/AgentProfileException.php ]; then
-            if [ "${ANNOUNCE}" = "true" ]; then
-              echo "::notice::ucp-php-sdk ${SDK_VERSION:-unknown} installed, AgentProfileException present (#108). A profile-fetch failure will be typed and answered 424 rather than flattened to 500 — but \`internal\` has other causes (APP_ENV=test wires a profile-fetcher test double), so this rules one out, it does not identify the fault."
-            fi
-          else
-            echo "::warning::ucp-php-sdk ${SDK_VERSION:-unknown} has no AgentProfileException, so #107/#108 are MISSING and a profile-fetch failure will report a bare \`internal\`. Most likely the requested constraint resolved below 0.0.3 — check the \`composer require\` resolver output earlier in this step."
+          # SDK v1 has no AgentProfileException: a failed profile fetch is a
+          # typed UCP error code (profile_unreachable, profile_malformed, …) on
+          # every version this lane installs, so there is nothing left to probe.
+          # The version is still worth one line, because the constraint is a
+          # pre-release and Composer may resolve something else.
+          if [ "${ANNOUNCE}" = "true" ]; then
+            echo "::notice::ucp-php-sdk ${SDK_VERSION:-unknown} installed."
           fi
         fi
 
@@ -463,7 +459,7 @@ runs:
           # Without this every UCP runtime tool rejects every call, and the
           # Store suite measures nothing.
           #
-          # Each one carries a `UCP-Agent: <name> profile="<uri>"` header whose
+          # Each one carries a `UCP-Agent: profile="<uri>"` header whose
           # URI the SDK fetches and validates (UrlSafetyValidator). Plain http is
           # refused unless BOTH isLocalHost() accepts the host AND dev mode is on
           # — a deliberate SSRF guard, since the server is about to fetch a URL an
@@ -485,17 +481,17 @@ runs:
           # the correction. `.env.local` only reaches a process that reads it, and
           # the CLI, this shell and the daemonized web server are three different
           # environments — so the flag is also set as
-          # `ucp_sdk.profile_fetching_development_mode` in config/packages further
+          # `ucp_sdk.discovery.development_mode` in config/packages further
           # down, which is compiled into the container and applies to all of them.
           # That config key is what actually fixed it.
           echo 'SWAG_AGENTIC_COMMERCE_UCP_PROFILE_FETCHING_DEVELOPMENT_MODE=1' >> .env.local
         fi
 
-        # Set profile_fetching_development_mode in the ucp_sdk CONFIG, not only as
+        # Set discovery.development_mode in the ucp_sdk CONFIG, not only as
         # an environment variable.
         #
         # The plugin's services.php declares it as
-        #   'profile_fetching_development_mode' =>
+        #   'discovery' => ['development_mode' =>
         #     env('bool:default:defaults_bool_false:SWAG_AGENTIC_COMMERCE_UCP_PROFILE_FETCHING_DEVELOPMENT_MODE')
         # so the value depends on that variable reaching the process that serves
         # the request — and the daemonized server, the CLI and the runner are three
@@ -533,10 +529,15 @@ runs:
         #    enabled."
         # There is no way around it for a loopback lane — the check exists to stop
         # a production shop trusting an unencrypted profile, which is correct.
+        #
+        # SDK v1 moved the option from the root (profile_fetching_development_mode)
+        # to discovery.development_mode; the root key is now an unrecognized option
+        # and fails the container compile.
         ucp_sdk:
-            profile_fetching_development_mode: true
+            discovery:
+                development_mode: true
         YAML
-          echo "Wrote config/packages/zzz-mcp-evals-ucp.yaml (ucp_sdk.profile_fetching_development_mode: true)"
+          echo "Wrote config/packages/zzz-mcp-evals-ucp.yaml (ucp_sdk.discovery.development_mode: true)"
         else
           # Belt and braces: a previous run on a cached lane may have left one.
           rm -f config/packages/zzz-mcp-evals-ucp.yaml
@@ -1058,6 +1059,27 @@ runs:
           echo "sales_channel_id=${SC_ID}" >> "$GITHUB_OUTPUT"
         echo "sc_access_key=${SC_KEY}" >> "$GITHUB_OUTPUT"
 
+        # Switch the Store API MCP endpoint on for this sales channel.
+        #
+        # /store-api/_mcp is off by default and switched on per sales channel with
+        # the system config core.mcp.storeApiEnabled. Without it every Store API
+        # call answers 404 MCP__STORE_API_DISABLED and the whole store suite
+        # fails, so the lane that owns ${APP_URL} has to switch it on.
+        #
+        # Harmless on a Shopware without that switch: system-config stores any
+        # key, and nothing reads this one. The write has to succeed, or the
+        # failure shows up 60 fixtures later as a wall of 404s. The cache is
+        # flushed by the cache:clear:delayed and server restart further down.
+        mcp_status=$(curl -sS -o /tmp/store-api-mcp-switch.json -w '%{http_code}' -X POST \
+          "${APP_URL}/api/_action/system-config?salesChannelId=${SC_ID}&silent=false" \
+          -H "Authorization: Bearer ${TOKEN}" -H 'Content-Type: application/json' \
+          -d '{"core.mcp.storeApiEnabled":true}' --max-time 20 || echo "000")
+        if [ "${mcp_status}" != "204" ]; then
+          echo "::error::Switching on core.mcp.storeApiEnabled for sales channel ${SC_ID} answered HTTP ${mcp_status}, so every Store API MCP call would answer 404 MCP__STORE_API_DISABLED.%0A$(head -c 400 /tmp/store-api-mcp-switch.json | tr '\n' ' ')"
+          exit 1
+        fi
+        echo "Store API MCP endpoint switched on for sales channel ${SC_ID}"
+
         # Configure UCP so the tools can actually be called.
         #
         # FOUR separate gates sit in front of every UCP runtime tool, all of
@@ -1065,8 +1087,9 @@ runs:
         # one was found the hard way, and each one fails the whole suite:
         #
         #   signaturePolicy   defaults to 'strict' -> every call must carry
-        #                     RFC 9421 HTTP message signatures, which this
-        #                     suite does not send.
+        #                     RFC 9421 HTTP message signatures. The suite signs
+        #                     (ucp_signing.py), but its guest deliberately does
+        #                     not, so the lane runs 'log' (see below).
         #   agentAllowlist    may this profile host act as an agent here.
         #   platformAllowlist may the profile be hosted there.
         #   dev mode + http   set as SWAG_AGENTIC_COMMERCE_UCP_PROFILE_FETCHING_
@@ -1080,17 +1103,20 @@ runs:
         # a property to depend on, and when it broke it presented as a generic
         # "Error while executing tool" with nothing in the log.
         #
-        # Same trade as disabling the MCP rate limiter above: these fixtures
-        # measure tool selection, not transport security, and the instance dies
-        # with the job. Stated plainly so it is not mistaken for coverage — CI
-        # does not exercise UCP signing or host allowlisting, so a regression
-        # in either has to be caught by the plugin's own tests.
+        # signaturePolicy 'log', not 'off' and not 'strict'. Under 'off' the SDK
+        # skips verification altogether, so no request counts as signed and the
+        # signed customer's order read-back is refused like the guest's. Under
+        # 'strict' every unsigned request is refused, which is the guest's whole
+        # journey. 'log' verifies every signature that is sent, records a
+        # verified one for the order read (ShopwareOrderProvider::isSignedBy),
+        # and lets an unsigned request through. Host allowlisting is still not
+        # exercised here; the plugin's own tests have to catch that.
         UCP_HOST=$(printf '%s' "${APP_URL}" | python3 -c 'import sys,urllib.parse; print(urllib.parse.urlparse(sys.stdin.read().strip()).hostname or "")')
         echo "UCP host for profile, agent and platform allowlists: ${UCP_HOST}"
 
         cd shopware
         bin/console ucp:config:set --sales-channel="${SC_ID}" --no-interaction \
-          --signature-policy=off \
+          --signature-policy=log \
           --agent-allowlist="${UCP_HOST}" \
           --platform-allowlist="${UCP_HOST}"
 
@@ -1165,7 +1191,7 @@ runs:
         # Exposure subset the Administration owns and leaves signature policy,
         # allowlists and signing keys to the ucp:config:set call above.
         # A redeemable promotion, so the buyer journey's discount step runs instead
-        # of skipping. `apply_discount` needs a `promo_code` and
+        # of skipping. The discount step (update_cart) needs a `promo_code` and
         # nothing ever produced one: UCP_JOURNEY_PROMO_CODE was read by
         # functional/journeys.py and set by no step in this repo, so that step has
         # reported "precondition missing: promo_code" on every run since it was
@@ -1193,7 +1219,7 @@ runs:
           # Empty output, not a failure: the journey step skips with a named
           # precondition, which is the honest outcome and does not take the suite
           # down over a fixture prerequisite.
-          echo "::warning::Could not create the journey promotion (HTTP ${promo_status}), so apply_discount will skip on a missing promo_code.%0A$(head -c 400 /tmp/promo.json | tr '\n' ' ')"
+          echo "::warning::Could not create the journey promotion (HTTP ${promo_status}), so the discount step will skip on a missing promo_code.%0A$(head -c 400 /tmp/promo.json | tr '\n' ' ')"
           echo "promo_code=" >> "$GITHUB_OUTPUT"
         fi
 
@@ -1431,6 +1457,40 @@ runs:
         bin/console debug:dotenv --no-ansi 2>/dev/null \
           | grep 'SWAG_AGENTIC_COMMERCE_UCP_PROFILE_FETCHING_DEVELOPMENT_MODE' \
           | tr -s ' ' || echo "  (not reported by debug:dotenv)"
+
+    # The eval agent's UCP platform profile, served by the shop from public/
+    # beside the media-upload probe. ucp.agent_header points UCP-Agent at
+    # ${APP_URL}/mcp-evals-ucp-agent.json, which in CI is both the published URL
+    # and one the server reaches over plain http on localhost.
+    #
+    # It used to point at the shop's own /.well-known/ucp. SDK v1 validates the
+    # fetched document as a PLATFORM profile, whose payment handlers require
+    # `schema`, and the shop's business profile omits it on purpose — so every
+    # Store call answered 422 profile_malformed. The version is read from the
+    # shop's own profile, so this follows whichever plugin branch the lane runs.
+    #
+    # It also creates the agent's signing key, at the default
+    # ucp_signing.DEFAULT_KEY_FILE in the workspace (gitignored), and publishes
+    # its public half in `keys`. Every later step of this job reads the key from
+    # there; a job that builds its own lane publishes its own key, so nothing has
+    # to cross a job boundary.
+    - name: Publish the eval agent's UCP profile
+      shell: bash
+      if: ${{ !cancelled() && inputs.run_store == 'true' && env.STORE_PLUGIN_OK == 'true' }}
+      env:
+        APP_URL: ${{ inputs.app_url }}
+      run: |
+        set -euo pipefail
+        if ! python -m ucp --public-dir "$GITHUB_WORKSPACE/shopware/public" --shop-url "${APP_URL}"; then
+          echo "::warning::Could not publish the eval agent's UCP profile; every Store call will fail fetching ${APP_URL}/mcp-evals-ucp-agent.json."
+          exit 0
+        fi
+        if ! curl -fsS -o /dev/null "${APP_URL}/mcp-evals-ucp-agent.json"; then
+          echo "::warning::The eval agent's UCP profile is written but not served at ${APP_URL}/mcp-evals-ucp-agent.json."
+        fi
+        if [ ! -f "$GITHUB_WORKSPACE/.ucp-agent-key.pem" ]; then
+          echo "::warning::No UCP signing key at \$GITHUB_WORKSPACE/.ucp-agent-key.pem; the signed customer's order read-back will skip."
+        fi
 
     # The Store catalogue has never been snapshotted, so everything that
     # derives from one had to be guessed for it: toolclass could not read
