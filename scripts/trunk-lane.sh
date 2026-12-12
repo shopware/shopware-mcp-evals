@@ -23,7 +23,9 @@
 # Configure with a .env or the environment:
 #   SW_BASE_URL           the shop, e.g. http://trunk.localhost:8088
 #   SW_SC_ACCESS_KEY      sales-channel access key for that shop
-#   SW_ACCESS_KEY/SECRET  integration credentials, for the admin suite
+#   SW_ACCESS_KEY/SECRET  integration credentials, for the admin suite. They also
+#                         switch the Store API MCP endpoint on for the sales
+#                         channel of SW_SC_ACCESS_KEY (see below)
 #   UCP_PROFILE_URI       a profile URL the SERVER can fetch (see above), e.g.
 #                         http://localhost:8000/mcp-evals-ucp-agent.json
 #   SHOPWARE_PUBLIC_DIR   the shop's public/ as seen from here (a bind mount or
@@ -78,6 +80,49 @@ else
   echo "         If the shop is published on a host-mapped port, the server cannot reach that and"
   echo "         every UCP tool fails. Set it to a port the server serves itself on."
 fi
+
+# The Store API MCP endpoint is off by default and switched on per sales channel
+# with the system config core.mcp.storeApiEnabled. Without it every call on
+# /store-api/_mcp answers 404 MCP__STORE_API_DISABLED, and the store arm of the
+# suite would fail on a lane that has the switch (shopware/shopware#24093).
+#
+# Best effort and harmless: a Shopware without the config key stores a row
+# nothing reads, and without integration credentials the step only says so. A
+# failure is a warning here; the store preflight below names the real cause.
+enable_store_api_mcp() {
+  if [ -z "${SW_ACCESS_KEY:-}" ] || [ -z "${SW_SECRET_ACCESS_KEY:-}" ] || [ -z "${SW_SC_ACCESS_KEY:-}" ]; then
+    echo "NOTE: SW_ACCESS_KEY, SW_SECRET_ACCESS_KEY or SW_SC_ACCESS_KEY is unset, so core.mcp.storeApiEnabled was not written."
+    echo "      If the lane has the Store API MCP switch, enable it for the sales channel yourself."
+    return 0
+  fi
+  local token sc_id status
+  token=$(curl -fsS --max-time 20 -X POST "${SW_BASE_URL}/api/oauth/token" \
+    -H 'Content-Type: application/json' \
+    -d "{\"grant_type\":\"client_credentials\",\"client_id\":\"${SW_ACCESS_KEY}\",\"client_secret\":\"${SW_SECRET_ACCESS_KEY}\"}" \
+    | "${PYTHON}" -c 'import sys,json;print(json.load(sys.stdin)["access_token"])') || token=""
+  if [ -z "${token}" ]; then
+    echo "WARNING: could not get an admin token, so core.mcp.storeApiEnabled was not written."
+    return 0
+  fi
+  sc_id=$(curl -fsS --max-time 20 -X POST "${SW_BASE_URL}/api/search/sales-channel" \
+    -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' \
+    -d "{\"limit\":1,\"filter\":[{\"type\":\"equals\",\"field\":\"accessKey\",\"value\":\"${SW_SC_ACCESS_KEY}\"}]}" \
+    | "${PYTHON}" -c 'import sys,json;d=json.load(sys.stdin).get("data",[]);print(d[0]["id"] if d else "")') || sc_id=""
+  if [ -z "${sc_id}" ]; then
+    echo "WARNING: no sales channel has the access key SW_SC_ACCESS_KEY, so core.mcp.storeApiEnabled was not written."
+    return 0
+  fi
+  status=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -X POST \
+    "${SW_BASE_URL}/api/_action/system-config?salesChannelId=${sc_id}&silent=false" \
+    -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' \
+    -d '{"core.mcp.storeApiEnabled":true}') || status="000"
+  if [ "${status}" = "204" ]; then
+    echo "=== Store API MCP endpoint switched on for sales channel ${sc_id}"
+  else
+    echo "WARNING: writing core.mcp.storeApiEnabled answered HTTP ${status}; the store arm fails with 404 MCP__STORE_API_DISABLED if the lane has the switch."
+  fi
+}
+enable_store_api_mcp
 
 # Preflight first: one direct call, no model, ~1s. It fails with a named cause,
 # which is worth far more than the same failure discovered 45 fixtures later.
