@@ -1059,6 +1059,27 @@ runs:
           echo "sales_channel_id=${SC_ID}" >> "$GITHUB_OUTPUT"
         echo "sc_access_key=${SC_KEY}" >> "$GITHUB_OUTPUT"
 
+        # Switch the Store API MCP endpoint on for this sales channel.
+        #
+        # /store-api/_mcp is off by default and switched on per sales channel with
+        # the system config core.mcp.storeApiEnabled. Without it every Store API
+        # call answers 404 MCP__STORE_API_DISABLED and the whole store suite
+        # fails, so the lane that owns ${APP_URL} has to switch it on.
+        #
+        # Harmless on a Shopware without that switch: system-config stores any
+        # key, and nothing reads this one. The write has to succeed, or the
+        # failure shows up 60 fixtures later as a wall of 404s. The cache is
+        # flushed by the cache:clear:delayed and server restart further down.
+        mcp_status=$(curl -sS -o /tmp/store-api-mcp-switch.json -w '%{http_code}' -X POST \
+          "${APP_URL}/api/_action/system-config?salesChannelId=${SC_ID}&silent=false" \
+          -H "Authorization: Bearer ${TOKEN}" -H 'Content-Type: application/json' \
+          -d '{"core.mcp.storeApiEnabled":true}' --max-time 20 || echo "000")
+        if [ "${mcp_status}" != "204" ]; then
+          echo "::error::Switching on core.mcp.storeApiEnabled for sales channel ${SC_ID} answered HTTP ${mcp_status}, so every Store API MCP call would answer 404 MCP__STORE_API_DISABLED.%0A$(head -c 400 /tmp/store-api-mcp-switch.json | tr '\n' ' ')"
+          exit 1
+        fi
+        echo "Store API MCP endpoint switched on for sales channel ${SC_ID}"
+
         # Configure UCP so the tools can actually be called.
         #
         # FOUR separate gates sit in front of every UCP runtime tool, all of

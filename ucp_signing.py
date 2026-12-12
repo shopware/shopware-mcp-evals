@@ -11,8 +11,8 @@ profile URI: the order remembers `sha256(profile URI)` at completion, and a read
 must be signed with a key published in the profile at that same URI. Unsigned, the
 read answers `not_found` whoever asks.
 
-What the verifier (`Rfc9421RequestVerifier`, SDK 1.0.0-beta10/11) requires, read
-from its source rather than guessed:
+What the verifier (`Rfc9421RequestVerifier`; read in SDK 1.0.0-beta10/11, the lane
+pins 1.0.0-beta12) requires, read from its source rather than guessed:
 
   * covered components, in this order: `@method`, `@authority`, `@path`, `@query`
     when the URL has one, `ucp-agent` and `idempotency-key` when those headers are
