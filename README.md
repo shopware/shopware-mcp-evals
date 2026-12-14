@@ -184,7 +184,7 @@ warnings), `pytest --cov` with a 90% floor, and `shellcheck` — twice: over the
 ```bash
 cp .env.example .env
 # fill in SW_BASE_URL, SW_ACCESS_KEY, SW_SECRET_ACCESS_KEY
-# add ANTHROPIC_API_KEY and/or OPENAI_API_KEY for Layer 2
+# add OPENAI_API_KEY for Layer 2 (there is no team Anthropic key; see .env.example)
 
 pip install -r eval/requirements.txt
 # or use the bundled venv: source .venv/bin/activate

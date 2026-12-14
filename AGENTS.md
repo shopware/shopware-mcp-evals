@@ -364,7 +364,9 @@ python -m functional.runner --app-fixture  # INSTALLS a throwaway app (removed a
 # because it graded the first call without exempting the discovery meta-tools it
 # had put in the catalogue, so 40 of its 42 failures were the model correctly
 # calling shopware-toolsets-list. `--modes baseline` now errors with that reason.
-.venv/bin/python3 -m eval.runner                          # Anthropic
+.venv/bin/python3 -m eval.runner                          # Anthropic, the default provider. There is NO team
+                                                          # Anthropic key: use --provider openai, the CI
+                                                          # workflow, or eval.claude_code below.
 .venv/bin/python3 -m eval.runner --provider openai        # OpenAI
 .venv/bin/python3 -m eval.runner --provider github        # GitHub Models (free, needs GITHUB_TOKEN)
 .venv/bin/python3 -m eval.runner --max-steps 8
