@@ -304,7 +304,7 @@ runs:
       with:
         repository: shopware/agentic-commerce
         # `feature/sdk-v1` until it merges: the Store suite is written against
-        # that branch's tool shape (ucp-php-sdk 1.0.0-beta12, UCP 2026-08-25:
+        # that branch's tool shape (ucp-php-sdk 1.0.0-rc1, UCP 2026-08-25:
         # `meta` plus a body object on every tool, get_product, no apply_discount,
         # no dryRun on complete_checkout) and no longer speaks main's. Drop the
         # fallback, and the SDK constraint's below, once sdk-v1 is merged; an
@@ -353,9 +353,9 @@ runs:
         #
         # The default tracks the plugin's own requirement, and is not free to lag
         # behind it: anything else is unsatisfiable alongside it. `feature/sdk-v1`
-        # (checked out above by default) pins exactly 1.0.0-beta12. Back to a
+        # (checked out above by default) pins exactly 1.0.0-rc1. Back to a
         # range once sdk-v1 is merged and the plugin declares one.
-        UCP_SDK_CONSTRAINT: ${{ github.event.inputs.ucp_sdk_ref || '1.0.0-beta12' }}
+        UCP_SDK_CONSTRAINT: ${{ github.event.inputs.ucp_sdk_ref || '1.0.0-rc1' }}
         SESSION_STORE: ${{ inputs.session_store }}
         REDIS_URL: ${{ inputs.redis_url }}
         FEATURE_FLAGS: ${{ inputs.feature_flags }}
