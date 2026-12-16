@@ -17,7 +17,7 @@ tool of the trunk lane. Do not reword a query to make it pass.
 A change that trades queries has to move them in and out of `MISSES`, so the
 trade shows in its diff.
 
-On integration/mcp-iteration-5 (5fd5f35242f) the lane passes 61 of 64;
+On integration/mcp-iteration-5 (0590a76d9ec) the lane passes 63 of 64;
 trunk's scorer passes 49 of the same queries offline.
 """
 
