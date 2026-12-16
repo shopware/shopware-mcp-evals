@@ -508,7 +508,10 @@ The Store endpoint has neither entity-search nor the merchant tools, so its
 placeholders resolve through UCP instead (`STORE_PLACEHOLDER_RESOLVERS`, logic in
 `ucp.py`). `{product_id}` is a product a dry-run cart accepts, not just one the
 catalogue returns. `{cart_id}`, `{line_item_id}` and `{checkout_id}` are one cart
-and one checkout created under `--seed-lane`. Every UCP mutation the eval executes
+and one checkout created under `--seed-lane`. The checkout gets a buyer and a
+shipping address, so it reads `ready_for_complete`: `complete_checkout`'s
+description forbids completing anything else, and against a bare (`incomplete`)
+one the model read it and stopped, failing all three of its fixtures. Every UCP mutation the eval executes
 is a dry run, so the fixtures share them safely. `complete_checkout` is never
 executed: on SDK v1 it has no dryRun and places the order, so it is `UNSAFE` in
 `ucp.py` and graded on selection alone. The `meta` every UCP tool requires

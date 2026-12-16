@@ -43,7 +43,7 @@ from typing import cast
 import requests
 
 from eval.result_schema import JsonObject, as_list, as_object
-from functional.journeys import ADDRESS
+from ucp import ADDRESS
 
 # Both overridable, so an instance that already has a customer can point the
 # journey at it instead of registering another one.

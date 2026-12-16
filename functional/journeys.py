@@ -65,33 +65,16 @@ from eval.result_schema import JsonObject, as_list, as_object
 from functional.reporting import Reporter
 from mcp_client import Endpoint, mcp_call
 from mcp_result import ToolError, read_result
+from ucp import BUYER, shipping_fulfillment
 
 # The ids each step contributes and the later steps consume, keyed by the names
 # `needs` refers to. Distinct from functional.checks.Context — same shape, but
 # this one is built by the journey itself rather than gathered up front.
 type Context = JsonObject
 
-# A buyer who is obviously synthetic, so a leftover order in a dev shop is
-# identifiable at a glance rather than looking like a real customer.
-BUYER = {"email": "mcp-evals@example.invalid", "first_name": "MCP", "last_name": "Evals"}
-# UCP postal-address field names, which are schema.org's and not Shopware's.
-# Checked against the generated 2026-04-08 schema: the address object accepts
-# street_address, extended_address, address_locality, address_region,
-# postal_code, address_country, first_name, last_name and phone_number — so the
-# `line_one` / `city` / `country` / `name` spelling this used to carry matched
-# nothing and was silently dropped.
-ADDRESS = {
-    "street_address": "Evaluation Street 1",
-    "address_locality": "Berlin",
-    "postal_code": "10115",
-    "address_country": "DE",
-    "first_name": "MCP",
-    "last_name": "Evals",
-}
-
-# The id the journey gives its destination. Any string works; naming it after the
-# suite keeps a stray checkout session identifiable in a dev shop.
-DESTINATION_ID = "mcp-evals-destination"
+# The buyer, address and destination id live in ucp.py, because the Store
+# eval's seeded checkout carries them too. See DESTINATION_SHAPE for why the
+# destination has an `id` and no `name`.
 
 DESTINATION_SHAPE = """Exactly one destination shape validates, and it needs an `id` and NO `name`.
 
@@ -274,19 +257,7 @@ def _fulfillment(ctx: Context) -> JsonObject:
     `line_item_ids` is the one required field on a method, so this is built from
     the ids captured off checkout-create rather than invented.
     """
-    return {
-        "methods": [
-            {
-                "type": "shipping",
-                "line_item_ids": as_list(ctx.get("line_item_ids")),
-                "destinations": [{"id": DESTINATION_ID, **ADDRESS}],
-                # Redundant with a single destination, but it is what an agent
-                # offered several would send, so the plugin's selection path is
-                # exercised rather than only its fallback to the first entry.
-                "selected_destination_id": DESTINATION_ID,
-            }
-        ]
-    }
+    return shipping_fulfillment(as_list(ctx.get("line_item_ids")))
 
 
 def _cart_lines(ctx: Context, quantity: int) -> list[JsonObject]:

@@ -33,7 +33,9 @@
 # would do anything but answer "not found" for it. `{product_id}` is a product a
 # cart accepts. `{cart_id}`, `{line_item_id}` and `{checkout_id}` are one cart
 # and one checkout created at startup under --seed-lane (ucp.seed_lane); without
-# it their fixtures are skipped. The invented ids that replaced cost five
+# it their fixtures are skipped. The checkout carries a buyer and a shipping
+# address, so it is `ready_for_complete`: complete_checkout tells the model to
+# complete nothing else, and a bare checkout made it read, stop, and fail. The invented ids that replaced cost five
 # fixtures a night: the model read the cart before changing it, got "not
 # found", and was graded for the read. Two invented ids remain on purpose: the
 # second product in `catalog_lookup`, which a lookup answers by omitting, and
