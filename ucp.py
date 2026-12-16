@@ -378,6 +378,51 @@ type ToolCall = Callable[[str, JsonObject], JsonObject]
 # How many catalogue hits to try before giving up on finding one a cart takes.
 PRODUCT_CANDIDATES = 10
 
+# A buyer who is obviously synthetic, so a leftover order in a dev shop is
+# identifiable at a glance rather than looking like a real customer.
+BUYER = {"email": "mcp-evals@example.invalid", "first_name": "MCP", "last_name": "Evals"}
+# UCP postal-address field names, which are schema.org's and not Shopware's.
+# Checked against the generated 2026-04-08 schema: the address object accepts
+# street_address, extended_address, address_locality, address_region,
+# postal_code, address_country, first_name, last_name and phone_number — so the
+# `line_one` / `city` / `country` / `name` spelling this used to carry matched
+# nothing and was silently dropped.
+ADDRESS = {
+    "street_address": "Evaluation Street 1",
+    "address_locality": "Berlin",
+    "postal_code": "10115",
+    "address_country": "DE",
+    "first_name": "MCP",
+    "last_name": "Evals",
+}
+
+# The id the journey and the seeded checkout give their destination. Any string works; naming it after the
+# suite keeps a stray checkout session identifiable in a dev shop.
+DESTINATION_ID = "mcp-evals-destination"
+
+
+def shipping_fulfillment(line_item_ids: list[object]) -> JsonObject:
+    """The shipping destination, in the one place the schema puts it.
+
+    `fulfillment.methods[].destinations[]`, with an `id` and no `name` (see
+    functional/journeys.py DESTINATION_SHAPE for the measured table).
+    `line_item_ids` is the one required field on a method, so it has to name the
+    ids the server assigned on checkout creation.
+    """
+    return {
+        "methods": [
+            {
+                "type": "shipping",
+                "line_item_ids": line_item_ids,
+                "destinations": [{"id": DESTINATION_ID, **ADDRESS}],
+                # Redundant with a single destination, but it is what an agent
+                # offered several would send, so the plugin's selection path is
+                # exercised rather than only its fallback to the first entry.
+                "selected_destination_id": DESTINATION_ID,
+            }
+        ]
+    }
+
 
 def _data(body: JsonObject) -> JsonObject:
     """The answer inside a UCP result, or {} for a refusal.
@@ -429,6 +474,9 @@ def seed_lane(call: ToolCall) -> dict[str, str]:
     And complete_checkout fixtures named a checkout that did not exist, which
     graded the model on an id it could not have used.
 
+    The checkout carries a buyer and a shipping address (`_make_ready`), so it
+    is `ready_for_complete` when a complete_checkout fixture reads it.
+
     One cart with two lines, and `{line_item_id}` names the first, so it is a
     line in the cart `{cart_id}` points at. Two, because removing the only line
     leaves an empty cart, which update_cart refuses ("A cart needs at least one
@@ -449,11 +497,49 @@ def seed_lane(call: ToolCall) -> dict[str, str]:
     first_line = as_object(next(iter(as_list(cart.get("line_items"))), None))
     checkout_lines = _line_items(product_ids[0])
     checkout = _data(call("create_checkout", {"checkout": {"line_items": checkout_lines}, "dryRun": False}))
+    checkout_id = str(checkout.get("id") or "")
+    if checkout_id:
+        _make_ready(call, checkout_id, checkout_lines, checkout)
     return {
         "cart_id": str(cart.get("id") or ""),
         "line_item_id": str(first_line.get("id") or ""),
-        "checkout_id": str(checkout.get("id") or ""),
+        "checkout_id": checkout_id,
     }
+
+
+READY = "ready_for_complete"
+
+
+def _make_ready(call: ToolCall, checkout_id: str, lines: list[object], created: JsonObject) -> None:
+    """MUTATES: attach the buyer and the shipping address, so the checkout is `ready_for_complete`.
+
+    complete_checkout's description says there is no dry run, to read the
+    checkout first and complete it only when it is ready_for_complete. A checkout
+    created from line items alone is `incomplete` (the plugin's readiness wants
+    `buyer.email` and a destination), so the model read it, saw `incomplete` and
+    stopped, as told, and all three complete_checkout fixtures failed a correct
+    agent. The checkout stays usable by the other fixtures either way, so a
+    refusal here is a warning naming the cause, not a reason to drop the id.
+
+    Update, not create: `fulfillment.methods[].line_item_ids` must name the ids
+    the server assigned, which only the create response carries.
+    """
+    line_item_ids: list[object] = [
+        line_id for row in as_list(created.get("line_items")) if (line_id := str(as_object(row).get("id") or ""))
+    ]
+    checkout = {"line_items": lines, "buyer": BUYER, "fulfillment": shipping_fulfillment(line_item_ids)}
+    body = call("update_checkout", {"id": checkout_id, "checkout": checkout, "dryRun": False})
+    status = str(_data(body).get("status") or "")
+    if status == READY:
+        return
+    reasons = "; ".join(
+        f"{as_object(m).get('path') or as_object(m).get('code')}: {as_object(m).get('content')}"
+        for m in as_list(_data(body).get("messages"))
+    ) or str(as_object(body.get("error")).get("message") or "the update was refused")
+    print(
+        f"::warning::the seeded checkout {checkout_id} is {status or 'not updated'}, not {READY} ({reasons}); "
+        "the complete_checkout fixtures will read it and stop"
+    )
 
 
 # ---------------------------------------------------------------------------
