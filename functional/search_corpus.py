@@ -110,8 +110,6 @@ CORPUS: tuple[Query, ...] = (
 MISSES: frozenset[str] = frozenset(
     {
         "list manufacturers",
-        "which fields does a product have",
-        "what is the shop name setting",
     }
 )
 
