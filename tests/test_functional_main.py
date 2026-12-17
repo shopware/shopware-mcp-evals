@@ -17,7 +17,7 @@ import requests
 
 from eval.result_schema import JsonObject, as_list, as_object
 from functional import runner as R
-from functional.known_failures import KNOWN_FAILURES
+from functional.known_failures import KnownFailure
 from functional.reporting import Reporter
 from tests.stubs import const, never, raiser
 
@@ -267,8 +267,19 @@ def test_an_unknown_lane_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
 # ---------------------------------------------------------------------------
 # Annotations and --advisory
 # ---------------------------------------------------------------------------
+KNOWN = KnownFailure(
+    label="a known check",
+    error="known error",
+    issue="shopware/shopware#1",
+    url="https://github.com/shopware/shopware/issues/1",
+    waiting_for="a fix",
+    why="Filed already.",
+)
+
+
 def fail_known(rep: Reporter, *_args: object, **_kwargs: object) -> None:
-    entry = KNOWN_FAILURES[0]
+    entry = KNOWN
+    rep.known = (entry,)
     rep.check_fail(entry.label, f"before {entry.error} after")
 
 
