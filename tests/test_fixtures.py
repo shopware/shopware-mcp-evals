@@ -16,6 +16,7 @@ import pytest
 import yaml
 
 from eval.result_schema import Fixture, Snapshot, as_list, as_object
+from toolclass import classify
 
 ROOT = Path(__file__).resolve().parents[1]
 SNAPSHOT = ROOT / "tool-history" / "latest.json"
@@ -154,6 +155,26 @@ def test_negative_fixtures_declare_themselves_and_name_no_tool(label: str, fixtu
 def test_only_negative_fixtures_set_expect_no_tool(label: str, fixtures: list[Fixture]) -> None:
     stray = [f["id"] for f in fixtures if f.get("expect_no_tool") and f.get("category") != NEGATIVE]
     assert not stray, f"{label}: expect_no_tool outside the negative category: {stray}"
+
+
+@pytest.mark.parametrize("label,fixtures", ALL_FILES)
+def test_allowed_reads_are_read_only_lookups_on_negative_fixtures(label: str, fixtures: list[Fixture]) -> None:
+    """The runner executes an allowed read for real, outside the dryRun guard of
+    an answering call, so it has to be read-only. On a positive fixture it would
+    mean nothing: the runner ignores it there."""
+    for fixture in fixtures:
+        reads = fixture.get("allowed_reads", [])
+        if not reads:
+            continue
+        assert fixture.get("category") == NEGATIVE, f"{label}: {fixture['id']} sets allowed_reads but is not negative"
+        writable = [tool for tool in reads if classify(tool) != "read_only"]
+        assert not writable, f"{label}: {fixture['id']} allows reads of tools not classified read_only: {writable}"
+
+
+def test_only_store_fixtures_run_as_a_customer() -> None:
+    """A customer is a Store API concept; the admin endpoint has no use for its token."""
+    stray = [f["id"] for f in ADMIN if f.get("as_customer")]
+    assert not stray, f"admin fixtures set as_customer: {stray}"
 
 
 @pytest.mark.parametrize("label,fixtures", ALL_FILES)

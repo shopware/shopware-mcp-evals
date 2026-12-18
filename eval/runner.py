@@ -34,6 +34,7 @@ import argparse
 import json
 import os
 import sys
+import threading
 import time
 import traceback
 from collections.abc import Callable
@@ -92,6 +93,7 @@ from eval.scoring import (
     is_negative,
     scored,
 )
+from functional import customer
 from mcp_client import (
     ADMIN,
     ALL_TOOLSETS,
@@ -127,6 +129,13 @@ AUTH_MODES = ("keys", "oauth")
 # Arms that withhold the meta-tools so a meta-call cannot be misgraded as a wrong
 # answer (the bug that killed the old `baseline` mode). Only used by --triage.
 DIAGNOSTIC_ARMS = frozenset({"isolated", "full"})
+
+# The shopper an `as_customer` fixture runs as. Its own account rather than the
+# functional journey's: the journey logs its customer out to start clean, and a
+# logout turns every live token of that customer back into a guest's.
+EVAL_CUSTOMER_EMAIL = "mcp-evals-store-eval@example.invalid"
+_customer_tokens: dict[tuple[str, str], str] = {}
+_customer_lock = threading.Lock()
 
 # A placeholder resolver reads one id off the live lane; a seeding resolver
 # WRITES and yields the several ids it filled from one cart.
@@ -693,6 +702,12 @@ def run_fixture_discovery(
     expected_tool = fixture.get("expected_tool")
     acceptable = set(fixture.get("acceptable_tools", []))
     terminal_tools = ({expected_tool} | acceptable) if expected_tool else acceptable
+    # Read-only lookups a negative fixture lets the model make before declining,
+    # because the prompt gives it a legitimate reason to: "the points I have
+    # collected" is about whoever is logged in, and only the context tool says who
+    # that is. They are run like meta calls, so a model that reads and then
+    # declines passes, and one that reads and then acts still fails.
+    allowed_reads: set[str] = set(fixture.get("allowed_reads", [])) if is_negative(fixture) else set()
     prov = PROVIDERS[provider]
 
     # `preloaded` pins every toolset at CONNECT time (shopware/shopware#20509),
@@ -703,6 +718,16 @@ def run_fixture_discovery(
     # the plain URL would quietly fall back to the default surface mid-fixture.
     if arm == "preloaded":
         endpoint = endpoint.with_toolsets(ALL_TOOLSETS)
+
+    if fixture.get("as_customer"):
+        try:
+            endpoint = customer_endpoint(endpoint)
+        except customer.CustomerUnavailable as exc:
+            # Run as a guest instead and the fixture would pass or fail for a
+            # reason it was not written to test, so it is not run at all.
+            record = skipped_result(fixture, arm)
+            record["skip_reason"] = f"no logged-in customer for this fixture: {exc}"
+            return record
 
     # Fresh session per fixture: toolset enablement persists per Mcp-Session-Id
     # and would leak across fixtures on a shared session.
@@ -815,14 +840,18 @@ def run_fixture_discovery(
             # listing toolsets before enabling one is correct.
             #
             # On a negative fixture, a feedback report saying nothing fits is the
-            # decline itself (see is_decline), so it runs as discovery flow too.
-            answering = call["name"] in terminal_tools or call["name"] not in META_TOOLS
+            # decline itself (see is_decline), so it runs as discovery flow too,
+            # and so does a read the fixture allows (`allowed_reads`).
+            answering = (call["name"] in terminal_tools or call["name"] not in META_TOOLS) and (
+                call["name"] not in allowed_reads
+            )
             if answering and not is_decline(fixture, call["name"], call["input"]):
                 if _handle_answering_call(st, call, fixture, terminal_tools, session_id, endpoint, tool_results):
                     break
                 continue
 
-            # Execute discovery meta-tools for real and feed results back.
+            # Execute discovery meta-tools, and a negative fixture's allowed
+            # reads, for real and feed the results back.
             outcome = read_result(mcp_call(session_id, call["name"], call["input"], endpoint=endpoint))
             result_text = outcome.text or (f"Error: {outcome.failure}" if outcome.error else "")
             st.payload_bytes += len(result_text.encode("utf-8"))
@@ -885,6 +914,22 @@ def settle(st: DiscoveryState, fixture: Fixture, latency: float) -> FixtureResul
         st.fail_reason = None
 
     return st.to_result(fixture, passed=passed, latency=latency)
+
+
+def customer_endpoint(endpoint: Endpoint) -> Endpoint:
+    """`endpoint` with the eval customer's context token, logged in once per process.
+
+    The token is shared by every `as_customer` fixture of the run, which is safe
+    only because those fixtures do not change the customer's state.
+    """
+    access_key = endpoint.auth_headers.get("sw-access-key", "")
+    key = (endpoint.base_url, access_key)
+    with _customer_lock:
+        if key not in _customer_tokens:
+            password = os.environ.get(customer.PASSWORD_ENV, "") or customer.DEFAULT_PASSWORD
+            _customer_tokens[key] = customer.login(endpoint.base_url, access_key, EVAL_CUSTOMER_EMAIL, password)
+        token = _customer_tokens[key]
+    return endpoint.with_context_token(token)
 
 
 def _handle_answering_call(

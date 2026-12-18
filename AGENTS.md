@@ -738,7 +738,13 @@ grades whether the right toolset was enabled), `expected_args` (top-level
 arguments the answering call must carry: a subset match, compared exactly, and
 only applied when the model picked a terminal tool, so `expected_tool` or one of
 `acceptable_tools`; a miss fails as `wrong_args`), `max_steps` (per-fixture
-discovery step cap), `notes`. Categories:
+discovery step cap), `notes`. A negative fixture may name `allowed_reads`,
+read-only tools it may consult before declining, when the prompt gives a real
+reason to: they run like meta calls, so anything called after them still fails.
+A Store fixture about the shopper's own account sets `as_customer`, which runs it
+with the context token of `mcp-evals-store-eval@example.invalid` (logged in once
+per run, registered on first use) instead of a guest's: core answers account
+questions only for a logged-in customer. Categories:
 
 - `unambiguous` — one obvious tool; sanity check
 - `disambiguation` — two or more plausible tools; description must disambiguate

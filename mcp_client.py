@@ -32,6 +32,7 @@ from urllib.parse import quote
 
 import requests
 
+import env_file
 import ucp
 from eval.result_schema import JsonObject, McpResponse, PromptInventory, ToolDef, Toolset
 from mcp_result import read_result
@@ -86,14 +87,7 @@ DEFAULT_SURFACE = set(META_TOOLS)
 
 
 def load_env() -> None:
-    env_file = BASE / ".env"
-    if not env_file.exists():
-        return
-    for line in env_file.read_text().splitlines():
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            k, _, v = line.partition("=")
-            os.environ.setdefault(k.strip(), v.strip())
+    env_file.load_env(BASE)
 
 
 load_env()
@@ -203,6 +197,16 @@ class Endpoint:
         clone.auth_headers = dict(self.auth_headers)
         clone.bearer = self.bearer
         clone.signs = self.signs
+        return clone
+
+    def with_context_token(self, token: str) -> "Endpoint":
+        """The same endpoint, sending `token` as `sw-context-token`.
+
+        For a Store session that must run as a known shopper, a logged-in
+        customer's token in particular. Every other header stays as it was.
+        """
+        clone = self.with_protocol(self.protocol_version)
+        clone.auth_headers["sw-context-token"] = token
         return clone
 
     def unsigned(self) -> "Endpoint":

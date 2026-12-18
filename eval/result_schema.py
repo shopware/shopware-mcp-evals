@@ -417,6 +417,11 @@ class Fixture(TypedDict, total=False):
     # Top-level arguments the answering call must carry, compared exactly.
     expected_args: JsonObject
     expect_no_tool: bool
+    # Negative fixtures only: read-only tools the model may consult before it
+    # declines. Executed and fed back like a meta call, never graded as an answer.
+    allowed_reads: list[str]
+    # Store fixtures only: run the session as a logged-in customer rather than a guest.
+    as_customer: bool
     expect_result: "str | ExpectSpec"
     max_steps: int
     notes: str

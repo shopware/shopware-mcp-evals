@@ -40,6 +40,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import cast
 
+import env_file
 import ucp_signing
 from eval.result_schema import JsonObject, as_list, as_object
 
@@ -567,6 +568,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--unsigned", action="store_true", help="publish no signing key")
     args = parser.parse_args(argv)
+
+    # The runners get `.env` by importing mcp_client; this entry point does not,
+    # so without this an SW_BASE_URL or UCP_SIGNING_KEY_FILE kept there is
+    # ignored, and the profile could publish another key than the one the
+    # runners sign with.
+    env_file.load_env()
 
     version = cast(str | None, args.version)
     if not version:

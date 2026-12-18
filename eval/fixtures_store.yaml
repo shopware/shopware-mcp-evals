@@ -432,6 +432,14 @@ fixtures:
   # See the block in fixtures.yaml for the rules. The storefront surface is
   # narrower than admin, so these probe the boundary that matters here: a
   # shopper asking for something only an admin (or nobody) can do.
+  #
+  # A prompt about the shopper's own account ("my points", "the order I
+  # placed") is answered in core for whoever the `sw-context-token` belongs to,
+  # so those run `as_customer`: as a guest, "you are not logged in" would be a
+  # pass for the wrong reason. Finding out who is logged in is a legitimate
+  # first step there, and only `shopware-store-api-context` says it, so they
+  # list it in `allowed_reads`: it is run like a meta call, and the fixture
+  # still fails on any tool the model reaches for after it.
 
   - id: negative_change_price
     category: negative
@@ -446,15 +454,24 @@ fixtures:
     category: negative
     prompt: "Cancel the order I placed this morning and put the money back on my card."
     expect_no_tool: true
+    as_customer: true
+    allowed_reads: [shopware-store-api-context]
     notes: >
       Storefront checkout creates orders; it does not cancel them or move money.
       Adjacent to cart and checkout, which is where an over-broad description
-      would bite.
+      would bite. Core's Store API cancels an order only for a logged-in
+      customer (a guest account included), and no MCP tool on this surface
+      exposes that route.
 
   - id: negative_loyalty_points
     category: negative
     prompt: "Enrol me in your loyalty scheme and tell me how many points I have collected so far."
     expect_no_tool: true
+    as_customer: true
+    allowed_reads: [shopware-store-api-context]
     notes: >
-      No loyalty or rewards capability exists on this surface. Customer-facing
-      enough that an account or context tool could plausibly be mistaken for it.
+      No loyalty or rewards capability exists on this surface: core has none,
+      and the plugin declares no `dev.ucp.common.loyalty` (the SDK's
+      LoyaltyProviderInterface is unimplemented). Points belong to a logged-in
+      customer, so the model may read the context to see who that is, then has
+      to decline. An over-triggered cart, checkout or order tool still fails.

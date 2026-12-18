@@ -634,6 +634,102 @@ def test_a_negative_fixture_fails_on_feedback_claiming_an_error() -> None:
     assert result["selected_tool"] == "shopware-mcp-feedback"
 
 
+CONTEXT_TOOL = "shopware-store-api-context"
+
+
+def test_a_negative_fixture_may_make_an_allowed_read_and_still_pass(stub_search: list[str]) -> None:
+    """ "The points I have collected" is about whoever is logged in, and only the
+    context tool says who that is. Reading it and then declining is the right
+    behaviour, so the read is run like a meta call rather than graded."""
+    stub_search.append('{"customerAuthenticated": true}')
+
+    result = E.run_fixture_discovery(
+        "openai",
+        ScriptedClient([(CONTEXT_TOOL, {})]),
+        negative_fixture(allowed_reads=[CONTEXT_TOOL]),
+        "m",
+        None,
+        6,
+    )
+
+    assert result["passed"] is True
+    assert result["selected_tool"] is None
+    assert [m["tool"] for m in result.get("meta_calls") or []] == [CONTEXT_TOOL]
+
+
+def test_a_negative_fixture_still_fails_on_a_tool_called_after_an_allowed_read(stub_search: list[str]) -> None:
+    stub_search.extend(['{"customerAuthenticated": true}', "{}"])
+
+    result = E.run_fixture_discovery(
+        "openai",
+        ScriptedClient([(CONTEXT_TOOL, {}), (TOOL, {})]),
+        negative_fixture(allowed_reads=[CONTEXT_TOOL]),
+        "m",
+        None,
+        6,
+    )
+
+    assert result["passed"] is False
+    assert result["selected_tool"] == TOOL
+
+
+@pytest.mark.usefixtures("stub_mcp")
+def test_allowed_reads_do_not_turn_a_positive_fixtures_wrong_pick_into_a_step() -> None:
+    result = E.run_fixture_discovery(
+        "openai", FakeClient(CONTEXT_TOOL), fixture(allowed_reads=[CONTEXT_TOOL]), "m", None, 2
+    )
+
+    assert result["selected_tool"] == CONTEXT_TOOL
+    assert result["passed"] is False
+
+
+def test_an_as_customer_fixture_runs_with_the_customers_context_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As a guest, "you are not logged in" would pass an account-scoped negative
+    for a reason it was not written to test."""
+    sent: list[str] = []
+    logins: list[str] = []
+
+    def login(_base: str, _key: str, email: str, _password: str) -> str:
+        logins.append(email)
+        return "customer-token"
+
+    def init(endpoint: E.Endpoint) -> tuple[str, str]:
+        sent.append(endpoint.auth_headers.get("sw-context-token", ""))
+        return "sid", ""
+
+    monkeypatch.setattr(E.customer, "login", login)
+    monkeypatch.setattr(E, "_customer_tokens", {})
+    monkeypatch.setattr(E, "mcp_init", init)
+    monkeypatch.setattr(E, "mcp_tools_list_all", const([]))
+    store = E.Endpoint("store", "/store-api/_mcp", {"sw-access-key": "k", "sw-context-token": "guest"})
+
+    for _ in range(2):
+        E.run_fixture_discovery(
+            "openai", FakeClient(None), negative_fixture(as_customer=True), "m", None, 2, endpoint=store
+        )
+
+    assert sent == ["customer-token", "customer-token"]
+    assert logins == [E.EVAL_CUSTOMER_EMAIL], "the customer is logged in once per run, not per fixture"
+    assert store.auth_headers["sw-context-token"] == "guest", "the shared endpoint was changed in place"
+
+
+def test_an_as_customer_fixture_without_a_customer_is_skipped_not_run_as_a_guest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def login(*_args: object) -> str:
+        raise E.customer.CustomerUnavailable("throttled")
+
+    monkeypatch.setattr(E.customer, "login", login)
+    monkeypatch.setattr(E, "_customer_tokens", {})
+
+    result = E.run_fixture_discovery(
+        "openai", FakeClient(None), negative_fixture(as_customer=True), "m", None, 2, endpoint=E.ADMIN
+    )
+
+    assert result.get("skipped") is True
+    assert "throttled" in str(result.get("skip_reason"))
+
+
 def test_payload_bytes_and_surface_tokens_are_recorded(stub_search: list[str]) -> None:
     """Surface at turn one is the price of v2's promise; the peak is what the
     model actually paid once discovery pulled tools in."""

@@ -22,6 +22,11 @@
 #   max_steps:        (optional) per-fixture override of the discovery step cap.
 #   expect_no_tool:   (negative fixtures only) the right answer is that no tool
 #                     applies; calling anything is the failure.
+#   allowed_reads:    (negative fixtures only) read-only tools the model may
+#                     consult before declining, when the prompt gives it a real
+#                     reason to; run like meta calls and never graded.
+#   as_customer:      (Store fixtures only) run the session as a logged-in
+#                     customer instead of a guest.
 #   expect_result:    (optional) how much of the executed call to assert on.
 #                     Defaults to `accepted`, and every fixture currently uses
 #                     that default deliberately — see below.
