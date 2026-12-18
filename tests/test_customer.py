@@ -303,3 +303,28 @@ def test_an_unreachable_shop_is_reported_as_such(monkeypatch: pytest.MonkeyPatch
 
     with pytest.raises(customer.CustomerUnavailable, match="could not be reached"):
         customer.provision(BASE, KEY)
+
+
+def test_login_keeps_the_token_other_processes_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every login of one customer gets the same token, so the eval's login must
+    not log out: that would turn the token of a run already using it into a
+    guest's, and its `as_customer` fixtures would run as guests."""
+    store = _install(monkeypatch, FakeStore(FakeResponse(200, {}, {"sw-context-token": "tok-1"})))
+
+    token = customer.login(BASE, KEY, "eval@example.invalid", "secret-pass")
+
+    assert token == "tok-1"
+    assert [path for path, _ in store.calls] == ["/store-api/account/login"]
+
+
+def test_login_registers_an_account_that_does_not_exist_yet(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _install(
+        monkeypatch,
+        FakeStore(FakeResponse(401, {}), FakeResponse(200, {}, {"sw-context-token": "tok-2"})),
+    )
+
+    token = customer.login(BASE, KEY, "eval@example.invalid", "secret-pass")
+
+    assert token == "tok-2"
+    assert _registration(store)["email"] == "eval@example.invalid"
+    assert "/store-api/account/logout" not in [path for path, _ in store.calls]

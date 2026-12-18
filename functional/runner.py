@@ -48,7 +48,7 @@ from functional.checks import (
     ToolCheck,
 )
 from functional.customer import CustomerUnavailable, provision
-from functional.journeys import ORDER_GET, Persona, run_second_order, run_ucp_journey
+from functional.journeys import ORDER_GET, SECOND_ORDER_CHECK, Persona, run_second_order, run_ucp_journey
 from functional.large_results import NO_STORE_OFFLOAD, verify_large_results
 from functional.oauth import verify_oauth_flow
 from functional.principals import (
@@ -1458,12 +1458,13 @@ def run_store(rep: Reporter, endpoint: Endpoint, session: str, allow_mutations: 
     enable_all_toolsets(journey_session, endpoint=endpoint)
     run_ucp_journey(rep, journey_session, endpoint, allow_mutations=allow_mutations)
 
-    # --- the same journey, as a real customer ---
+    # --- the same journey, as a real customer that signs ---
     #
-    # The guest flow cannot read its own order back — correctly, and the journey
-    # asserts that refusal. So without this half, nothing in the suite ever proves
-    # order-get returns an order at all, and its fixtures would be graded on a
-    # tool that has only ever said no.
+    # The unsigned guest cannot read its own order back — correctly, and the
+    # journey asserts that refusal. So without this half, nothing in the suite
+    # ever proves get_order returns an order at all. It reads back because this
+    # agent signs (journeys.Persona), and it is where a returning buyer places a
+    # second order.
     rep.section("UCP buyer journey — authenticated customer")
     run_customer_journey(rep, endpoint, allow_mutations)
 
@@ -1471,10 +1472,10 @@ def run_store(rep: Reporter, endpoint: Endpoint, session: str, allow_mutations: 
 def run_customer_journey(rep: Reporter, endpoint: Endpoint, allow_mutations: bool) -> None:
     """The journey again, logged in as a real customer.
 
-    A failure to provision is reported against `order-get` specifically, not
-    against every tool the journey touches: the guest run already proved those
-    work, and the read-back is the only coverage this half is uniquely
-    responsible for. `skipped` outranks `pass` in the health map, so order-get
+    A failure to provision is reported against the order read-back and the second
+    order, not against every tool the journey touches: the guest run already
+    proved those work, and the read-back is the coverage this half is uniquely
+    responsible for. `skipped` outranks `pass` in the health map, so get_order
     then reads as "nobody proved it works", which is exactly true.
     """
     if not allow_mutations:
@@ -1486,6 +1487,7 @@ def run_customer_journey(rep: Reporter, endpoint: Endpoint, allow_mutations: boo
     except CustomerUnavailable as exc:
         rep.skip(f"customer journey: {exc}")
         rep.tool_skip(ORDER_GET, f"{ORDER_GET} (customer: read the placed order back)", f"read-back unproven: {exc}")
+        rep.check_skip(SECOND_ORDER_CHECK, f"no customer to order as: {exc}")
         return
 
     rep.info(f"  shopping as {email}")
@@ -1502,7 +1504,7 @@ def run_customer_journey(rep: Reporter, endpoint: Endpoint, allow_mutations: boo
         session,
         customer_endpoint,
         allow_mutations=allow_mutations,
-        persona=Persona("customer", context_token),
+        persona=Persona("customer"),
     )
 
     # Ordering once is the easy half. A buyer who comes back is the half that has

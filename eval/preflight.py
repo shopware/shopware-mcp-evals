@@ -26,8 +26,10 @@ import requests
 
 import mcp_client as mc
 import toolclass
+import ucp_signing
 from eval.result_schema import JsonObject, McpResponse, as_list, as_object
 from mcp_result import read_result
+from ucp import AGENT_PROFILE_PATH, agent_header, platform_profile_gaps, profile_uri_for
 
 # A read-only tool per endpoint whose success proves the whole chain works:
 # session, toolset enable, argument validation, and — on store — the UCP-Agent
@@ -37,7 +39,7 @@ from mcp_result import read_result
 # discovered from the Store API (see discover_store_query), so the probe searches
 # something the shop actually has rather than an invented word.
 PROBES: dict[str, tuple[str, JsonObject]] = {
-    "store": ("search_catalog", {"query": "test"}),
+    "store": ("search_catalog", {"catalog": {"query": "test"}}),
     "admin": ("shopware-entity-search", {"entity": "product", "limit": 1}),
 }
 
@@ -46,8 +48,7 @@ PROBES: dict[str, tuple[str, JsonObject]] = {
 # tolerates a query that matches nothing (empty is a valid answer), while lookup
 # needs a real id and is exactly what the pinned agentic-commerce branch was
 # fixing. The id comes from search's own result, not the Store API, because UCP
-# may namespace product ids differently — this mirrors functional/journeys.py,
-# where `ids` is a single string, not an array.
+# may namespace product ids differently — this mirrors functional/journeys.py.
 STORE_LOOKUP_TOOL = "lookup_catalog"
 
 # The Store API product-listing route, called with the sales-channel access key
@@ -73,6 +74,23 @@ DIAGNOSES = (
         "development-mode check accepts only bare localhost/127.0.0.1/::1, so a "
         "`<shop>.localhost` host is rejected before any fetch is attempted "
         "(ucp-php-sdk#108 documents that half as unfixed).",
+    ),
+    (
+        # SDK v1 validates the fetched profile as a PLATFORM profile. The shop's
+        # own /.well-known/ucp is a business profile, whose payment handlers may
+        # omit `schema`, so sending it as the agent's answers 422 with this text.
+        "violates the ucp profile schema",
+        "The server fetched the profile URI and it is not a valid UCP platform profile. "
+        "The shop's own /.well-known/ucp is a BUSINESS profile and fails here (its payment "
+        "handlers lack `schema`). Publish the suite's agent profile with "
+        "`python -m ucp --public-dir <shopware>/public` and point UCP_PROFILE_URI at "
+        f"<a URL the server reaches>{AGENT_PROFILE_PATH}.",
+    ),
+    (
+        # SDK v1 parses UCP-Agent as an RFC 8941 dictionary.
+        "carries no profile=",
+        "The UCP-Agent header is not an RFC 8941 dictionary with a `profile` member. It must be "
+        '`profile="<url>"`, with no bare token in front — see ucp.agent_header.',
     ),
     (
         "ucp-agent header",
@@ -101,12 +119,14 @@ DIAGNOSES = (
     (
         "missing signature headers",
         "signaturePolicy is 'strict' — its default — so every UCP call must carry RFC 9421 "
-        "HTTP message signatures, which this suite does not send. On a throwaway instance: "
-        "bin/console ucp:config:set --sales-channel=<id> --signature-policy=off",
+        "HTTP message signatures, and this one went out unsigned: there is no signing key "
+        "(publish the profile with `python -m ucp --public-dir ...`, which creates one), or "
+        "it is the journey's deliberately unsigned guest. The suite expects 'log' on a "
+        "throwaway instance: bin/console ucp:config:set --sales-channel=<id> --signature-policy=log",
     ),
     (
         "idempotency key is required",
-        "A mutating call went out without an Idempotency-Key. See ucp.call_headers.",
+        'A mutating call went out without meta["idempotency-key"]. See ucp.call_arguments.',
     ),
     (
         "internal",
@@ -168,6 +188,11 @@ def _first_product_name(body: object) -> str:
 
     The store-api serializes an EntitySearchResult's `elements` as a list, but a
     dict-of-values is tolerated rather than assuming one shape.
+
+    `translated.name` before `name`: a variant inherits its name, so its own
+    `name` is null and only the translated one is set. On a shop whose first
+    listed product is a variant, reading `name` alone found nothing and the
+    probe fell back to a query that matched nothing, so lookup never ran.
     """
     raw = as_object(body).get("elements")
     # as_object first, then values(): isinstance on an `object` narrows to
@@ -175,7 +200,8 @@ def _first_product_name(body: object) -> str:
     keyed = as_object(raw)
     elements = list(keyed.values()) if keyed else as_list(raw)
     for item in elements:
-        name = str(as_object(item).get("name") or "").strip()
+        product = as_object(item)
+        name = str(as_object(product.get("translated")).get("name") or product.get("name") or "").strip()
         if name:
             return name
     return ""
@@ -215,7 +241,7 @@ def discover_store_query(default: str) -> tuple[str, str]:
         resp = requests.post(
             url,
             headers={"Content-Type": "application/json", "sw-access-key": mc.SW_SC_ACCESS_KEY},
-            json={"limit": 1, "includes": {"product": ["name"]}},
+            json={"limit": 1, "includes": {"product": ["name", "translated"]}},
             timeout=10,
         )
         resp.raise_for_status()
@@ -287,18 +313,22 @@ def run(endpoint_name: str) -> int:
         _report_failure(endpoint_name, tool, error, elapsed, text, response)
         return 1
 
-    import ucp
-
     search_tool, search_args = PROBES["store"]
     print(f"Preflight: {search_tool} on the store endpoint ({endpoint.url})", flush=True)
-    print(f"  UCP-Agent: {ucp.agent_header(mc.SW_BASE_URL)}", flush=True)
-    query, note = discover_store_query(str(search_args.get("query", "test")))
+    print(f"  UCP-Agent: {agent_header(mc.SW_BASE_URL)}", flush=True)
+    key = ucp_signing.load_key()
+    signing = f"signed, keyid {ucp_signing.thumbprint(key)}" if key else f"UNSIGNED, no key at {ucp_signing.key_file()}"
+    print(f"  Requests: {signing}", flush=True)
+    catalog = as_object(search_args.get("catalog"))
+    query, note = discover_store_query(str(catalog.get("query", "test")))
     print(f"  probe query: {query!r} — {note}", flush=True)
 
     failures = 0
 
     # 1) Search, grounded in a real product name, and keep the id it returns.
-    error, text, elapsed, response = _execute(session_id, search_tool, {**search_args, "query": query}, endpoint)
+    error, text, elapsed, response = _execute(
+        session_id, search_tool, {**search_args, "catalog": {**catalog, "query": query}}, endpoint
+    )
     product_id = ""
     if error:
         failures += 1
@@ -310,7 +340,8 @@ def run(endpoint_name: str) -> int:
 
     # 2) Look that product up by its real id — the tool search cannot stand in for.
     if product_id:
-        error, text, elapsed, response = _execute(session_id, STORE_LOOKUP_TOOL, {"ids": product_id}, endpoint)
+        lookup: JsonObject = {"catalog": {"ids": [product_id]}}
+        error, text, elapsed, response = _execute(session_id, STORE_LOOKUP_TOOL, lookup, endpoint)
         if error:
             failures += 1
             _report_failure("store", f"{STORE_LOOKUP_TOOL} (ids {product_id})", error, elapsed, text, response)
@@ -318,6 +349,9 @@ def run(endpoint_name: str) -> int:
             print(f"OK — {STORE_LOOKUP_TOOL} executed and returned a result ({len(text)} bytes) in {elapsed:.2f}s.")
 
     return 1 if failures else 0
+
+
+VALID_PROFILE = "valid UCP platform profile"
 
 
 def probe_profile(uri: str) -> tuple[int | None, str]:
@@ -338,7 +372,10 @@ def probe_profile(uri: str) -> tuple[int | None, str]:
         return 200, "200 but not JSON — almost certainly an error page"
     if "ucp" not in as_object(body):
         return 200, "200 and JSON, but no `ucp` key — not a UCP profile"
-    return 200, "valid UCP profile"
+    gaps = platform_profile_gaps(body)
+    if gaps:
+        return 200, f"a UCP profile, but not a platform one ({'; '.join(gaps[:3])})"
+    return 200, VALID_PROFILE
 
 
 def profile_report(error: str) -> str:
@@ -357,12 +394,19 @@ def profile_report(error: str) -> str:
     it. This function probes it from HERE, which is a different question — see the
     note it prints when the two can disagree.
     """
-    import ucp
-
-    uri = ucp.agent_header(mc.SW_BASE_URL).split('profile="', 1)[-1].rstrip('"')
+    uri = profile_uri_for(mc.SW_BASE_URL)
     status, verdict = probe_profile(uri)
     lines = ["\n  --- the UCP profile the server has to fetch ---", f"  {uri} -> {status or 'no response'}: {verdict}"]
-    if verdict != "valid UCP profile":
+    if status is None:
+        # Measured: UCP_PROFILE_URI=http://localhost:8000/... is right for a
+        # containerised lane and unreachable from the host running this. Calling
+        # that "the cause" sent the reader to fix a URI that worked.
+        lines.append(
+            "  Unreachable FROM HERE, which does not settle whether the server reaches it: "
+            "inside a container the shop is usually its own http://localhost:<internal-port>. "
+            "Check from the server, e.g. `curl` inside the web container."
+        )
+    elif verdict != VALID_PROFILE:
         lines.append(
             "  This is the cause. The server fetches that URI while handling the call, and a "
             "failure there escapes as a bare `internal`. Point UCP_PROFILE_URI at a URL the "

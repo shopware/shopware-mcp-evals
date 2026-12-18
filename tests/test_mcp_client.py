@@ -827,3 +827,44 @@ def test_a_refused_request_with_an_empty_body_keeps_the_plain_error(monkeypatch:
 
     with pytest.raises(requests.exceptions.HTTPError, match=r"^500 error$"):
         _ = C.mcp_call("s", "shopware-entity-search", {})
+
+
+# --- UCP meta: filled in on the way out, for session and stateless calls alike ---
+UCP_STORE = C.store_endpoint(access_key="k", context_token="t", profile_uri="http://localhost:8000/agent.json")
+
+
+def _sent_arguments(body: JsonObject) -> JsonObject:
+    return cast(JsonObject, cast(JsonObject, body["params"])["arguments"])
+
+
+def test_a_ucp_call_gets_the_endpoints_profile_and_a_key_in_meta(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The model sends what it guessed; the server sees the client's profile, the
+    same one the UCP-Agent header carries, and a key for the mutation."""
+    sent = recording_server(monkeypatch)
+
+    _ = C.mcp_call("s", "create_cart", {"cart": {}, "meta": {"ucp-agent": {"profile": "https://x"}}}, UCP_STORE)
+
+    body, headers = sent[0]
+    meta = cast(JsonObject, _sent_arguments(body)["meta"])
+    assert meta["ucp-agent"] == {"profile": "http://localhost:8000/agent.json"}
+    assert meta["idempotency-key"]
+    assert headers["UCP-Agent"] == 'profile="http://localhost:8000/agent.json"'
+    assert "Idempotency-Key" not in headers, "one key, in meta, rather than two that could disagree"
+
+
+def test_an_admin_call_goes_out_as_it_was_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = recording_server(monkeypatch)
+
+    _ = C.mcp_call("s", "shopware-entity-search", {"entity": "product"})
+
+    assert _sent_arguments(sent[0][0]) == {"entity": "product"}
+
+
+def test_a_stateless_ucp_call_gets_meta_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = recording_server(monkeypatch)
+
+    _ = C.mcp_stateless("tools/call", {"name": "get_cart", "arguments": {"id": "c"}}, UCP_STORE)
+
+    arguments = _sent_arguments(sent[0][0])
+    assert arguments["id"] == "c"
+    assert cast(JsonObject, arguments["meta"])["ucp-agent"] == {"profile": "http://localhost:8000/agent.json"}

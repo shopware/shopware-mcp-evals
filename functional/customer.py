@@ -43,7 +43,7 @@ from typing import cast
 import requests
 
 from eval.result_schema import JsonObject, as_list, as_object
-from functional.journeys import ADDRESS
+from ucp import ADDRESS
 
 # Both overridable, so an instance that already has a customer can point the
 # journey at it instead of registering another one.
@@ -72,21 +72,34 @@ def provision(base_url: str, access_key: str) -> tuple[str, str]:
     """Log the journey's customer in, registering it first if it does not exist.
 
     Returns `(email, context_token)`. The token is the Shopware context token to
-    send as `sw-context-token`, which is what makes the checkout belong to this
-    customer — see `functional.journeys.Persona`.
+    send as `sw-context-token`. Since SDK v1 it reaches neither the checkout nor
+    the order — see `functional.journeys.Persona`.
     """
     email = os.environ.get(EMAIL_ENV, "") or DEFAULT_EMAIL
     password = os.environ.get(PASSWORD_ENV, "") or DEFAULT_PASSWORD
     base = base_url.rstrip("/")
 
+    token = login(base, access_key, email, password)
+    return email, _fresh_session(base, access_key, token, email, password)
+
+
+def login(base_url: str, access_key: str, email: str, password: str) -> str:
+    """The context token of `email` logged in, registering the account first if it
+    does not exist.
+
+    No logout, unlike `provision`: Shopware hands every login of one customer the
+    same token, so a logout here would turn the token of any other process using
+    this account back into a guest's. The LLM eval relies on that for its
+    `as_customer` fixtures, which only read.
+    """
+    base = base_url.rstrip("/")
     token = _login(base, access_key, email, password)
     if not token:
         _register(base, access_key, email, password)
         token = _login(base, access_key, email, password)
         if not token:
             raise CustomerUnavailable(f"registered {email} but the login that followed returned no context token")
-
-    return email, _fresh_session(base, access_key, token, email, password)
+    return token
 
 
 def _fresh_session(base: str, access_key: str, token: str, email: str, password: str) -> str:

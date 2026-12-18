@@ -8,6 +8,7 @@ should surface in a diff.
 """
 
 import json
+import uuid
 from pathlib import Path
 from typing import cast
 
@@ -102,13 +103,19 @@ def test_every_store_fixture_target_is_classified() -> None:
 
 def test_store_mutations_are_dry_runnable_now_that_the_plugin_declares_it() -> None:
     """These were guessed unsafe while there was no Store schema to read. The
-    plugin added dryRun to exactly its mutating tools, so they are executable
-    again — checkout-complete is the one that can take money, and it is only
-    callable at all because the server offers a safe path."""
-    for tool in ("complete_checkout", "create_cart"):
+    plugin added dryRun to its mutating tools, so they are executable again. A
+    model's `dryRun: false`, the binding's default since SDK v1, is overridden."""
+    for tool in ("create_cart", "update_cart", "cancel_checkout"):
         assert TC.classify(tool) == "dry_runnable"
-        args, forced = TC.prepare_call(tool, {})
+        args, forced = TC.prepare_call(tool, {"dryRun": False})
         assert args["dryRun"] is True and forced is True
+
+
+def test_completing_a_checkout_is_never_executed() -> None:
+    """It places the order and takes payment, and on SDK v1 it has no dryRun to
+    force: the eval grades it on selection alone."""
+    assert TC.classify("complete_checkout") == "unsafe"
+    assert TC.is_executable("complete_checkout") is False
 
 
 def test_unsafe_tools_have_no_dry_run_to_hide_behind() -> None:
@@ -281,18 +288,27 @@ def test_store_api_context_is_core_and_stays_behind() -> None:
     assert TC.classify("shopware-store-api-context") == "read_only"
 
 
-def test_the_agent_header_carries_a_quoted_profile_uri() -> None:
-    """The SDK reads it with /profile="([^"]+)"/ — an unquoted or absent URI is
-    rejected before the tool runs."""
-    import re
-
+def test_the_agent_header_is_a_bare_profile_member(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SDK v1 parses UCP-Agent as an RFC 8941 dictionary and refused the old
+    `shopware-mcp-evals profile="..."` with 400 invalid_profile_url; SDK 0.0.x
+    reads /profile="([^"]+)"/. Exactly one quoted `profile` member satisfies both."""
     import ucp
 
-    header = ucp.agent_header("http://shop.example.com/")
+    monkeypatch.delenv("UCP_PROFILE_URI", raising=False)
 
-    profile = re.search(r'profile="([^"]+)"', header)
-    assert profile is not None
-    assert profile.group(1) == "http://shop.example.com/.well-known/ucp"
+    assert ucp.agent_header("http://shop.example.com/") == 'profile="http://shop.example.com/mcp-evals-ucp-agent.json"'
+
+
+def test_the_default_profile_is_the_published_agent_profile_not_the_shops(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shop's /.well-known/ucp is a business profile, and SDK v1 rejects it as
+    the agent's with 422 profile_malformed."""
+    import ucp
+
+    monkeypatch.delenv("UCP_PROFILE_URI", raising=False)
+
+    assert ".well-known" not in ucp.profile_uri_for("http://shop.test")
+    monkeypatch.setenv("UCP_PROFILE_URI", "http://localhost:8000/x.json")
+    assert ucp.profile_uri_for("http://shop.test") == "http://localhost:8000/x.json"
 
 
 def test_an_explicit_profile_uri_wins() -> None:
@@ -301,29 +317,92 @@ def test_an_explicit_profile_uri_wins() -> None:
     assert 'profile="https://agent.example/p"' in ucp.agent_header("http://shop.test", "https://agent.example/p")
 
 
+AGENT = 'profile="http://localhost:8000/mcp-evals-ucp-agent.json"'
+
+
+def _meta(tool: str, arguments: JsonObject | None = None, agent: str | None = AGENT) -> JsonObject:
+    import ucp
+
+    return as_object(ucp.call_arguments(tool, arguments or {}, agent).get("meta"))
+
+
+def test_every_ucp_call_carries_the_agent_profile_in_meta() -> None:
+    """`meta` is required on every UCP tool since SDK v1, and its profile is the
+    one the UCP-Agent header names: the client's, which the model cannot know."""
+    import ucp
+
+    for tool in sorted(ucp.all_classified()):
+        assert _meta(tool)["ucp-agent"] == {"profile": "http://localhost:8000/mcp-evals-ucp-agent.json"}, tool
+
+
 def test_mutating_ucp_calls_carry_an_idempotency_key() -> None:
     """Without it every dry run fails on "Idempotency key is required for
     mutating UCP requests" before the tool does any work, which reads as a
-    tool-quality failure in the results and is not one."""
+    tool-quality failure in the results and is not one. complete_checkout is the
+    tool whose binding requires it."""
     import ucp
 
     for tool in sorted(ucp.DRY_RUNNABLE | ucp.UNSAFE):
-        assert ucp.call_headers(tool).get("Idempotency-Key"), tool
+        assert uuid.UUID(str(_meta(tool)["idempotency-key"])), tool
+    assert "complete_checkout" in ucp.UNSAFE
 
 
-def test_reads_and_non_ucp_tools_get_no_extra_headers() -> None:
-    """The key identifies a mutation. Sending one on a read is noise, and sending
-    one on an admin tool would leak plugin specifics onto the other endpoint."""
+def test_reads_get_no_idempotency_key_and_non_ucp_tools_no_meta() -> None:
+    """The key identifies a mutation. Sending one on a read is noise, and adding
+    `meta` to an admin tool would leak plugin specifics onto the other endpoint."""
     import ucp
 
-    for tool in sorted(ucp.READ_ONLY) + ["shopware-entity-search", "shopware-store-api-context"]:
-        assert ucp.call_headers(tool) == {}, tool
+    for tool in sorted(ucp.READ_ONLY):
+        assert "idempotency-key" not in _meta(tool), tool
+    for tool in ("shopware-entity-search", "shopware-store-api-context"):
+        arguments: JsonObject = {"entity": "product"}
+        assert ucp.call_arguments(tool, arguments, AGENT) is arguments, tool
 
 
 def test_each_call_gets_a_fresh_key() -> None:
     """The server replays a completed response for a repeated key, so a shared
     one would serve the previous fixture's answer to the next."""
+    keys = {str(_meta("create_cart")["idempotency-key"]) for _ in range(20)}
+    assert len(keys) == 20
+
+
+def test_the_client_owns_profile_and_key_and_keeps_the_rest_of_a_models_meta() -> None:
+    """A model fills the required `meta` with what it has, which is a guess. The
+    profile and key are overwritten; anything else it sent is passed through."""
+    model_meta: JsonObject = {
+        "ucp-agent": {"profile": "https://agent.example/invented.json"},
+        "idempotency-key": "reused-key",
+        "note": "kept",
+    }
+
+    meta = _meta("update_cart", {"id": "c", "meta": model_meta})
+
+    assert meta["ucp-agent"] == {"profile": "http://localhost:8000/mcp-evals-ucp-agent.json"}
+    assert meta["idempotency-key"] != "reused-key"
+    assert meta["note"] == "kept"
+    assert model_meta["idempotency-key"] == "reused-key", "the caller's arguments are not mutated"
+
+
+def test_the_other_arguments_are_left_alone() -> None:
     import ucp
 
-    keys = {ucp.call_headers("create_cart")["Idempotency-Key"] for _ in range(20)}
-    assert len(keys) == 20
+    arguments: JsonObject = {"id": "c", "cart": {"line_items": []}, "dryRun": True}
+
+    prepared = ucp.call_arguments("update_cart", arguments, AGENT)
+
+    assert {k: v for k, v in prepared.items() if k != "meta"} == arguments
+
+
+def test_without_an_agent_header_no_profile_is_invented() -> None:
+    """An endpoint without a UCP-Agent header is not the Store endpoint. The server
+    then refuses the call for the missing profile, which names the problem."""
+    assert "ucp-agent" not in _meta("get_cart", agent=None)
+    assert "ucp-agent" not in _meta("get_cart", agent="garbage")
+
+
+def test_the_profile_read_back_is_the_one_the_header_carries() -> None:
+    import ucp
+
+    assert ucp.profile_from_header(ucp.agent_header("http://shop.test", "https://agent.example/p")) == (
+        "https://agent.example/p"
+    )

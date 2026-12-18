@@ -47,3 +47,6 @@ skills-lock.json
 .agents/skills/
 .agents/
 # --- /shopware-dev ---
+
+# The UCP agent's private signing key (python -m ucp creates it; ucp_signing.py).
+.ucp-agent-key.pem

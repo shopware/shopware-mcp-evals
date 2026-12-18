@@ -52,6 +52,7 @@
   "reportPrivateUsage": "none",
   "reportPrivateLocalImportUsage": "none",
   "include": [
+    "env_file.py",
     "eval",
     "functional",
     "lane.py",
@@ -60,6 +61,7 @@
     "ownership.py",
     "toolclass.py",
     "ucp.py",
+    "ucp_signing.py",
     "toollint.py",
     "tests",
     "scripts"

@@ -27,6 +27,25 @@ def ok(data: JsonObject) -> JsonObject:
 REFUSED: JsonObject = {"success": False, "error": {"code": "validation", "message": "could not be added"}}
 
 
+def checkout_after_update(body: JsonObject) -> JsonObject:
+    """The plugin's readiness rule (ShopwareCheckoutMapper::readiness): a buyer
+    email and a shipping destination, or `incomplete` naming what is missing."""
+    missing: list[JsonObject] = []
+    if not as_object(body.get("buyer")).get("email"):
+        missing.append({"type": "error", "code": "field_required", "path": "$.buyer.email", "content": "email"})
+    methods = as_list(as_object(body.get("fulfillment")).get("methods"))
+    if not any(as_list(as_object(m).get("destinations")) for m in methods):
+        missing.append(
+            {
+                "type": "error",
+                "code": "field_required",
+                "path": "$.fulfillment.methods[0].destinations",
+                "content": "address",
+            }
+        )
+    return {"id": "co-1", "status": "incomplete" if missing else "ready_for_complete", "messages": missing}
+
+
 class FakeUcp:
     """Answers like the plugin and records every call it was given."""
 
@@ -37,15 +56,19 @@ class FakeUcp:
     def __call__(self, tool: str, arguments: JsonObject) -> JsonObject:
         self.calls.append((tool, arguments))
         if tool == "search_catalog":
+            assert "query" in as_object(arguments.get("catalog")), "SDK v1 takes the search as `catalog`"
             return ok({"products": [{"id": p} for p in self.products]})
-        line = as_object(as_list(as_object(arguments.get("payload")).get("line_items"))[0])
-        product = str(as_object(line.get("item")).get("id"))
-        if product == UNPURCHASABLE:
+        # The body is named after the resource since SDK v1; `payload` is gone.
+        body = as_object(arguments.get("cart" if tool == "create_cart" else "checkout"))
+        products = [str(as_object(as_object(line).get("item")).get("id")) for line in as_list(body.get("line_items"))]
+        if UNPURCHASABLE in products:
             return REFUSED
         if tool == "create_cart":
-            return ok({"id": "cart-1", "line_items": [{"id": f"li_{product}"}]})
+            return ok({"id": "cart-1", "line_items": [{"id": f"li_{product}"} for product in products]})
         if tool == "create_checkout":
-            return ok({"id": "co-1", "status": "incomplete"})
+            return ok({"id": "co-1", "status": "incomplete", "line_items": [{"id": f"li_{p}"} for p in products]})
+        if tool == "update_checkout":
+            return ok(checkout_after_update(body))
         raise AssertionError(f"unexpected tool {tool}")
 
     def committed(self) -> list[str]:
@@ -70,11 +93,61 @@ def test_a_refused_search_resolves_to_nothing() -> None:
     assert ucp.purchasable_product_id(const(REFUSED)) == ""
 
 
+def test_the_seeded_cart_has_two_lines_so_removing_one_leaves_a_cart() -> None:
+    """update_cart refuses an empty cart, so with one line a correct "take this
+    line out" could only fail."""
+    fake = FakeUcp([UNPURCHASABLE, "p-a", "p-b", "p-c"])
+
+    assert ucp.seed_lane(fake) == {"cart_id": "cart-1", "line_item_id": "li_p-a", "checkout_id": "co-1"}
+    cart = [args for tool, args in fake.calls if tool == "create_cart" and args.get("dryRun") is False]
+    assert len(as_list(as_object(cart[0].get("cart")).get("line_items"))) == 2
+    probes = [tool for tool, args in fake.calls if args.get("dryRun") is True]
+    assert probes == ["create_cart"] * 3, "probing stops once two products are accepted"
+
+
 def test_seeding_creates_one_cart_and_one_checkout_and_names_the_carts_own_line() -> None:
     fake = FakeUcp(["p-ok"])
 
     assert ucp.seed_lane(fake) == {"cart_id": "cart-1", "line_item_id": "li_p-ok", "checkout_id": "co-1"}
-    assert fake.committed() == ["create_cart", "create_checkout"]
+    assert fake.committed() == ["create_cart", "create_checkout", "update_checkout"]
+
+
+def test_the_seeded_checkout_is_made_ready_for_complete(capsys: pytest.CaptureFixture[str]) -> None:
+    """complete_checkout tells the model to complete only a ready_for_complete
+    checkout. A bare one is `incomplete`, so a correct agent read it and stopped,
+    and all three complete_checkout fixtures failed."""
+    fake = FakeUcp(["p-ok"])
+
+    ucp.seed_lane(fake)
+
+    update = next(args for tool, args in fake.calls if tool == "update_checkout")
+    assert update["id"] == "co-1"
+    checkout = as_object(update.get("checkout"))
+    assert as_object(checkout.get("buyer")).get("email") == ucp.BUYER["email"]
+    method = as_object(as_list(as_object(checkout.get("fulfillment")).get("methods"))[0])
+    assert method.get("line_item_ids") == ["li_p-ok"], "must name the ids the create response assigned"
+    assert as_object(as_list(method.get("destinations"))[0]).get("id") == ucp.DESTINATION_ID
+    assert "::warning::" not in capsys.readouterr().out
+
+
+def test_a_checkout_left_incomplete_keeps_its_id_and_warns_what_is_missing(capsys: pytest.CaptureFixture[str]) -> None:
+    def no_address(tool: str, arguments: JsonObject) -> JsonObject:
+        if tool == "update_checkout":
+            return ok(checkout_after_update({"buyer": ucp.BUYER}))
+        return FakeUcp(["p-ok"])(tool, arguments)
+
+    assert ucp.seed_lane(no_address)["checkout_id"] == "co-1"
+    out = capsys.readouterr().out
+    assert "::warning::the seeded checkout co-1 is incomplete" in out
+    assert "$.fulfillment.methods[0].destinations" in out
+
+
+def test_a_refused_update_warns_with_the_refusal(capsys: pytest.CaptureFixture[str]) -> None:
+    def refuse_update(tool: str, arguments: JsonObject) -> JsonObject:
+        return REFUSED if tool == "update_checkout" else FakeUcp(["p-ok"])(tool, arguments)
+
+    assert ucp.seed_lane(refuse_update)["checkout_id"] == "co-1"
+    assert "is not updated, not ready_for_complete (could not be added)" in capsys.readouterr().out
 
 
 def test_seeding_without_a_purchasable_product_creates_nothing() -> None:
