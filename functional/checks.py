@@ -233,18 +233,8 @@ CORE_CHECKS: tuple[ToolCheck, ...] = (
         },
         contains='"insert"',
     ),
-    ToolCheck(
-        "shopware-mcp-feedback",
-        "(scrubs an email)",
-        # Sends nothing: the report comes back with a link for a human to
-        # submit. The tool promises to remove emails, so the probe carries one
-        # and the check requires the placeholder in its place.
-        lambda c: {
-            "category": "other",
-            "goal": "mcp-evals probe: reach probe@example.invalid about the report",
-        },
-        contains="[email]",
-    ),
+    # shopware-mcp-feedback has no check here: it moved to iteration 6
+    # (shopware/shopware#23707) and is not in the iteration 5 build.
     ToolCheck(
         "shopware-media-upload",
         "",

@@ -79,7 +79,6 @@ CORE_READ_ONLY = frozenset(
         "shopware-entity-read",
         "shopware-entity-schema",
         "shopware-entity-search",
-        "shopware-mcp-feedback",  # returns a scrubbed report and a link; sends nothing
         "shopware-system-config-read",
         "shopware-tool-search",
         "shopware-toolset-enable",

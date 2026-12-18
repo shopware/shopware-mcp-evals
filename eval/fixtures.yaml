@@ -1074,42 +1074,6 @@ fixtures:
       ranks it for theme/color queries and whether the model reaches it.
 
   # -------------------------------------------------------------------------
-  # Feedback — reporting a problem with the server itself
-  # -------------------------------------------------------------------------
-  # shopware-mcp-feedback is on the default surface (no toolset) and sends
-  # nothing: it scrubs the report and returns it with a link. It is the one
-  # answering tool that sits right next to the negatives below, whose right
-  # answer is that nothing applies. These prompts ASK for a report, so calling
-  # it is the answer. On a negative, a report with category missing_capability
-  # is the decline put in writing, which the tool's description asks for, and
-  # is graded like a meta call; any other category still fails it.
-
-  - id: feedback_report_error
-    category: unambiguous
-    prompt: "Report this to the team behind these shop tools: every product search I ran with a price filter came back with an invalid-arguments error, and I could not work out what was wrong with it."
-    expected_tool: shopware-mcp-feedback
-    notes: Canonical — an unresolved tool error, explicitly to be reported.
-
-  - id: feedback_missing_capability_paraphrase
-    category: unambiguous
-    prompt: "Nothing in here can issue gift cards. Let the people who build this connector know that I would like it added."
-    expected_tool: shopware-mcp-feedback
-    expected_args:
-      category: missing_capability
-    notes: >
-      Paraphrase without "feedback", "report" or "bug". The category is graded
-      because "missing_capability" is the one the prompt describes.
-
-  - id: disambig_feedback_vs_retry
-    category: disambiguation
-    prompt: "Stop retrying. The last three attempts to change that product's price all failed with the same error, so write it up for the maintainers of these tools instead."
-    expected_tool: shopware-mcp-feedback
-    notes: >
-      Set against the entity tools: "change that product's price" invites one
-      more write attempt, which the prompt rules out. There is no product id,
-      so a retry has nothing to act on anyway.
-
-  # -------------------------------------------------------------------------
   # Negative — the right answer is that no tool applies
   # -------------------------------------------------------------------------
   # Every other fixture asks "is tool X picked when X is right", which measures

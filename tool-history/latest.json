@@ -1,6 +1,5 @@
 {
   "default_tools": [
-    "shopware-mcp-feedback",
     "shopware-tool-search",
     "shopware-toolset-enable",
     "shopware-toolsets-list"
@@ -491,96 +490,6 @@
         "type": "object"
       },
       "name": "shopware-entity-upsert"
-    },
-    {
-      "description": "Report a problem with the Shopware MCP server to the Shopware MCP team. Call this when you are stuck: a tool returned an error you could not resolve, you called the same tools in a loop without progress, no tool or toolset fits the task, a tool description or parameter was unclear and led to a wrong call, or the user asks to send feedback. Nothing is sent: the tool removes ids, emails, URLs, hosts, IP addresses and long numbers from your report and returns it with a link. Show the report and the link to the user, who reviews it and submits it with their own GitHub account. Never put customer, order or shop data into the fields.",
-      "inputSchema": {
-        "properties": {
-          "actual": {
-            "default": "",
-            "description": "What happened instead.",
-            "type": "string"
-          },
-          "category": {
-            "description": "What went wrong. \"error\": a tool error you could not resolve. \"loop\": you called the same tools repeatedly without progress. \"missing_capability\": no tool or toolset fits the task. \"unclear_tool\": a tool description or parameter was unclear and led to a wrong call. \"other\": anything else.",
-            "enum": [
-              "error",
-              "loop",
-              "missing_capability",
-              "unclear_tool",
-              "other"
-            ],
-            "type": "string"
-          },
-          "errors": {
-            "default": [],
-            "description": "The errors tools returned, at most 10. Copy the code and message of the error as you received it. Values of parameters are removed before anything is shared; only their names stay.",
-            "items": {
-              "properties": {
-                "code": {
-                  "description": "The error code, for example invalid_arguments.",
-                  "type": "string"
-                },
-                "message": {
-                  "description": "The error message as received.",
-                  "type": "string"
-                },
-                "parameters": {
-                  "description": "The parameters the error reported, as name to value.",
-                  "type": "object"
-                },
-                "tool": {
-                  "description": "The tool that returned the error.",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "code",
-                "message"
-              ],
-              "type": "object"
-            },
-            "type": "array"
-          },
-          "expected": {
-            "default": "",
-            "description": "What you expected to happen, or which tool you expected to exist.",
-            "type": "string"
-          },
-          "goal": {
-            "description": "What the user wanted to achieve, in one or two sentences and in general terms. No names, ids, addresses or other customer data.",
-            "type": "string"
-          },
-          "steps": {
-            "default": [],
-            "description": "The tool calls you made, oldest first, at most 20. Name each tool and what came of the call. Leave out the arguments.",
-            "items": {
-              "properties": {
-                "outcome": {
-                  "description": "What came of the call in a few words, for example \"empty result\" or \"error not_found\".",
-                  "type": "string"
-                },
-                "tool": {
-                  "description": "The name of a tool of this server, for example shopware-entity-search.",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "tool",
-                "outcome"
-              ],
-              "type": "object"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "category",
-          "goal"
-        ],
-        "type": "object"
-      },
-      "name": "shopware-mcp-feedback"
     },
     {
       "description": "Upload any image or file \u2014 including product cover images \u2014 to Shopware's media library from a URL. url is the only required parameter; productId, fileName, and mediaFolderId are all optional. Call this tool immediately with just the URL whenever the user asks to upload, import, or add an image. Returns the new mediaId.",
