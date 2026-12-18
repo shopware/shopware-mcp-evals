@@ -157,6 +157,19 @@ CORE_CHECKS: tuple[ToolCheck, ...] = (
             "aggregations": json.dumps([{"name": "total", "type": "count", "field": "id"}]),
         },
     ),
+    # The description advertises `histogram` with an `interval` since
+    # shopware/shopware#23522; the DAL has no `date-histogram` type.
+    ToolCheck(
+        "shopware-entity-aggregate",
+        "(orders per month, histogram)",
+        lambda c: {
+            "entity": "order",
+            "aggregations": json.dumps(
+                [{"name": "per_month", "type": "histogram", "field": "orderDate", "interval": "month"}]
+            ),
+        },
+        contains="buckets",
+    ),
     ToolCheck(
         "shopware-entity-upsert",
         "(dryRun)",
@@ -193,6 +206,35 @@ CORE_CHECKS: tuple[ToolCheck, ...] = (
         lambda c: {"orderId": c["order_id"], "orderAction": "process", "dryRun": True},
         (("order_id", "no order found"),),
     ),
+    ToolCheck(
+        "shopware-state-transition",
+        "(dryRun)",
+        # Same order and action as order-state above, its deprecated
+        # predecessor. A dry run answers with the record's current state and its
+        # available transitions, which is what `contains` holds it to.
+        lambda c: {
+            "transitions": json.dumps({"entity": "order", "id": c["order_id"], "action": "process"}),
+            "dryRun": True,
+        },
+        (("order_id", "no order found"),),
+        contains='"availableTransitions"',
+    ),
+    ToolCheck(
+        "shopware-entity-sync",
+        "(dryRun, tax insert)",
+        # A tax needs nothing but a name and a rate, so this runs on any lane.
+        # The dry run reports each record's operation; "insert" proves the
+        # payload reached the writer rather than failing validation first.
+        lambda c: {
+            "operations": json.dumps(
+                [{"entity": "tax", "action": "upsert", "payload": [{"name": "mcp-evals probe", "taxRate": 7}]}]
+            ),
+            "dryRun": True,
+        },
+        contains='"insert"',
+    ),
+    # shopware-mcp-feedback has no check here: it moved to iteration 6
+    # (shopware/shopware#23707) and is not in the iteration 5 build.
     ToolCheck(
         "shopware-media-upload",
         "",

@@ -6,7 +6,10 @@ to the client. This module installs `functional/app_fixture.py`'s app, which
 declares one capability of each kind, and checks that a client gets the app's
 own content back:
 
-  tools/call      the tool's result carries the text the call sent
+  tools/call      the tool's result carries the text the call sent; a tool
+                  whose app answers HTTP 500 or an empty body is a tool error
+                  with code `app_error`, not a result carrying the error page
+                  (shopware/shopware#23790)
   prompts/get     the prompt is the app's one user message
   resources/read  the resource's text is the app's `text`, not its whole answer
 
@@ -34,11 +37,14 @@ from typing import cast
 from eval.result_schema import McpResponse, as_list, as_object
 from functional.app_fixture import (
     APP_NAME,
+    BROKEN_TOOL_NAME,
+    ERROR_PAGE,
     PROMPT_NAME,
     PROMPT_TEXT,
     RESOURCE_MIME_TYPE,
     RESOURCE_TEXT,
     RESOURCE_URI,
+    SILENT_TOOL_NAME,
     TOOL_NAME,
     AppServer,
     render_app,
@@ -61,6 +67,9 @@ from mcp_result import read_result
 SECTION = "App MCP capabilities"
 INSTALL_CHECK = "the fixture app installs and registers"
 TOOL_CHECK = "an app MCP tool answers with the app's result"
+BROKEN_CHECK = "an app MCP tool whose app answers HTTP 500 is an app_error"
+SILENT_CHECK = "an app MCP tool whose app answers an empty body is an app_error"
+APP_ERROR = "app_error"
 LISTED_CHECK = "an app MCP prompt and resource are listed"
 PROMPT_CHECK = "an app MCP prompt answers with the app's messages"
 RESOURCE_CHECK = "an app MCP resource answers with the app's text"
@@ -123,6 +132,28 @@ def check_tool(rep: Reporter, session: str, endpoint: Endpoint, server: AppServe
         rep.check_fail(TOOL_CHECK, f"{TOOL_NAME} did not echo {nonce}: {outcome.text[:300]}")
         return
     rep.check_pass(TOOL_CHECK)
+
+
+def check_failing_tool(
+    rep: Reporter, session: str, endpoint: Endpoint, server: AppServer, tool: str, label: str
+) -> None:
+    """The app failed, so the client must get a tool error naming it, not a result."""
+    path = "/broken" if tool == BROKEN_TOOL_NAME else "/silent"
+    resp = mcp_call(session, tool, {}, endpoint)
+    if (error := _error(resp)) is not None:
+        rep.check_fail(label, f"tools/call {tool} answered {error}{_reached(server, path)}")
+        return
+    outcome = read_result(resp)
+    if outcome.error is None:
+        rep.check_fail(label, f"{tool} succeeded: {outcome.text[:300]}{_reached(server, path)}")
+        return
+    if outcome.error.code != APP_ERROR:
+        rep.check_fail(label, f"{tool} failed with {outcome.error.code}, expected {APP_ERROR}: {outcome.failure[:300]}")
+        return
+    if ERROR_PAGE in outcome.text:
+        rep.check_fail(label, f"{tool} hands the app's error page to the client: {outcome.text[:300]}")
+        return
+    rep.check_pass(label)
 
 
 def check_listed(rep: Reporter, session: str, endpoint: Endpoint) -> None:
@@ -198,7 +229,7 @@ def verify_app_capabilities(
     bind: str = "127.0.0.1",
     connect: Callable[[], AdminApi] | None = None,
 ) -> None:
-    """Install the fixture app, run the four checks, remove it again.
+    """Install the fixture app, run its checks, remove it again.
 
     `public_host` is the host the shop reaches this process by, `bind` the
     address the app server listens on. They are the same in CI, where the shop
@@ -228,6 +259,8 @@ def verify_app_capabilities(
             rep.check_pass(INSTALL_CHECK)
             session, _ = mcp_init(endpoint=endpoint)
             check_tool(rep, session, endpoint, server)
+            check_failing_tool(rep, session, endpoint, server, BROKEN_TOOL_NAME, BROKEN_CHECK)
+            check_failing_tool(rep, session, endpoint, server, SILENT_TOOL_NAME, SILENT_CHECK)
             try:
                 check_listed(rep, session, endpoint)
             except RuntimeError as exc:

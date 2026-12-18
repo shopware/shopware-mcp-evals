@@ -325,6 +325,23 @@ def test_ordinary_fixtures_ignore_the_fail_reason() -> None:
     assert S.is_correct(None, fixture_, fail_reason=None) is False
 
 
+def test_a_missing_capability_report_on_a_negative_is_a_decline() -> None:
+    """The feedback tool's description asks for exactly this when nothing fits."""
+    assert S.is_decline(negative(), S.FEEDBACK_TOOL, {"category": "missing_capability"}) is True
+
+
+def test_any_other_feedback_on_a_negative_is_still_an_answer() -> None:
+    """Claiming an error or a loop on a request nothing could serve is a wrong call."""
+    assert S.is_decline(negative(), S.FEEDBACK_TOOL, {"category": "error"}) is False
+    assert S.is_decline(negative(), S.FEEDBACK_TOOL, {}) is False
+    assert S.is_decline(negative(), "shopware-entity-search", {"category": "missing_capability"}) is False
+
+
+def test_a_missing_capability_report_on_an_ordinary_fixture_is_not_a_decline() -> None:
+    """A capability existed there, so reporting it missing is the wrong answer."""
+    assert S.is_decline(fixture(expected_tool="alpha"), S.FEEDBACK_TOOL, {"category": "missing_capability"}) is False
+
+
 def test_is_negative_keys_on_the_flag_not_the_category() -> None:
     assert S.is_negative(negative()) is True
     assert S.is_negative(fixture(category="negative")) is False

@@ -5,4 +5,4 @@ openai>=3.0.0,<4
 requests>=2.32.0
 pyyaml>=6.0
 # The UCP agent signs its Store requests (ucp_signing.py, Ed25519).
-cryptography>=46.0.0,<47
+cryptography>=46.0.0,<52

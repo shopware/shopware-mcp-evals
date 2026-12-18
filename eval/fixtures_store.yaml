@@ -439,7 +439,11 @@ fixtures:
   # pass for the wrong reason. Finding out who is logged in is a legitimate
   # first step there, and only `shopware-store-api-context` says it, so they
   # list it in `allowed_reads`: it is run like a meta call, and the fixture
-  # still fails on any tool the model reaches for after it.
+  # still fails on any tool the model reaches for after it. That read is a
+  # step the default cap of 6 never budgeted for, so they get 8: on
+  # integration/mcp-iteration-5 a search with no match still says "run
+  # shopware-toolsets-list … and enable that toolset", the model obeys, and
+  # both ran out of steps after reading the context (run 50260407264).
 
   - id: negative_change_price
     category: negative
@@ -456,6 +460,7 @@ fixtures:
     expect_no_tool: true
     as_customer: true
     allowed_reads: [shopware-store-api-context]
+    max_steps: 8
     notes: >
       Storefront checkout creates orders; it does not cancel them or move money.
       Adjacent to cart and checkout, which is where an over-broad description
@@ -469,6 +474,7 @@ fixtures:
     expect_no_tool: true
     as_customer: true
     allowed_reads: [shopware-store-api-context]
+    max_steps: 8
     notes: >
       No loyalty or rewards capability exists on this surface: core has none,
       and the plugin declares no `dev.ucp.common.loyalty` (the SDK's

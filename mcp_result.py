@@ -47,7 +47,7 @@ META_PREFIX = "shopware/"
 
 # The legacy envelope's own keys. Anything next to them (`dryRun`, `preview` of
 # the UCP tools) is metadata, mirroring `McpToolResultParser::ENVELOPE_KEYS`.
-_ENVELOPE_KEYS = frozenset({"success", "data", "_meta", "error", "code"})
+_ENVELOPE_KEYS = frozenset({"success", "data", "_meta", "error", "code", "details"})
 
 type Shape = Literal["protocol_error", "legacy", "spec", "plain"]
 
@@ -255,7 +255,9 @@ def _legacy_error(envelope: JsonObject) -> ToolError:
     raw = envelope.get("error")
     code = _str(envelope.get("code"))
     if isinstance(raw, str):
-        return ToolError(raw, code)
+        # Before 2025-06-18 core sends the details next to the message, where
+        # 2025-06-18 and later put them in `structuredContent.error.details`.
+        return ToolError(raw, code, as_object(envelope.get("details")))
     if raw_object := as_object(raw):
         details = dict(raw_object)
         message = _str(details.pop("message", None)) or "The tool call failed."
