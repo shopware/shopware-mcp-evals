@@ -11,6 +11,7 @@ from typing import cast
 
 import pytest
 
+import env_file
 import ucp
 import ucp_signing
 from eval.result_schema import as_list, as_object
@@ -155,7 +156,26 @@ def test_the_cli_reads_the_version_from_sw_base_url(tmp_path: Path, monkeypatch:
     assert json.loads((tmp_path / ucp.AGENT_PROFILE_FILE).read_text())["ucp"]["version"] == "from http://shop"
 
 
+def test_the_cli_reads_sw_base_url_from_the_env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The documented setup keeps SW_BASE_URL in `.env`, which the runners load on
+    import of mcp_client and this entry point never imported."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _ = (repo / ".env").write_text("SW_BASE_URL=http://from-env-file\n")
+    monkeypatch.setattr(env_file, "BASE", repo)
+    monkeypatch.delenv("SW_BASE_URL", raising=False)
+
+    def version_of(url: str) -> str:
+        return f"from {url}"
+
+    monkeypatch.setattr(ucp, "shop_protocol_version", version_of)
+
+    assert ucp.main(["--public-dir", str(tmp_path), "--unsigned"]) == 0
+    assert json.loads((tmp_path / ucp.AGENT_PROFILE_FILE).read_text())["ucp"]["version"] == "from http://from-env-file"
+
+
 def test_the_cli_needs_somewhere_to_read_the_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(env_file, "BASE", tmp_path)  # no .env there
     monkeypatch.delenv("SW_BASE_URL", raising=False)
 
     with pytest.raises(SystemExit):

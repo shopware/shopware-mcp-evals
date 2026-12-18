@@ -52,6 +52,7 @@
   "reportPrivateUsage": "none",
   "reportPrivateLocalImportUsage": "none",
   "include": [
+    "env_file.py",
     "eval",
     "functional",
     "lane.py",

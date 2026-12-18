@@ -32,6 +32,7 @@ from urllib.parse import quote
 
 import requests
 
+import env_file
 import ucp
 from eval.result_schema import JsonObject, McpResponse, PromptInventory, ToolDef, Toolset
 from mcp_result import read_result
@@ -86,14 +87,7 @@ DEFAULT_SURFACE = set(META_TOOLS)
 
 
 def load_env() -> None:
-    env_file = BASE / ".env"
-    if not env_file.exists():
-        return
-    for line in env_file.read_text().splitlines():
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            k, _, v = line.partition("=")
-            os.environ.setdefault(k.strip(), v.strip())
+    env_file.load_env(BASE)
 
 
 load_env()
