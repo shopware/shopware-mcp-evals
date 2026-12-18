@@ -79,14 +79,27 @@ def provision(base_url: str, access_key: str) -> tuple[str, str]:
     password = os.environ.get(PASSWORD_ENV, "") or DEFAULT_PASSWORD
     base = base_url.rstrip("/")
 
+    token = login(base, access_key, email, password)
+    return email, _fresh_session(base, access_key, token, email, password)
+
+
+def login(base_url: str, access_key: str, email: str, password: str) -> str:
+    """The context token of `email` logged in, registering the account first if it
+    does not exist.
+
+    No logout, unlike `provision`: Shopware hands every login of one customer the
+    same token, so a logout here would turn the token of any other process using
+    this account back into a guest's. The LLM eval relies on that for its
+    `as_customer` fixtures, which only read.
+    """
+    base = base_url.rstrip("/")
     token = _login(base, access_key, email, password)
     if not token:
         _register(base, access_key, email, password)
         token = _login(base, access_key, email, password)
         if not token:
             raise CustomerUnavailable(f"registered {email} but the login that followed returned no context token")
-
-    return email, _fresh_session(base, access_key, token, email, password)
+    return token
 
 
 def _fresh_session(base: str, access_key: str, token: str, email: str, password: str) -> str:

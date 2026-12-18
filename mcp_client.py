@@ -205,6 +205,16 @@ class Endpoint:
         clone.signs = self.signs
         return clone
 
+    def with_context_token(self, token: str) -> "Endpoint":
+        """The same endpoint, sending `token` as `sw-context-token`.
+
+        For a Store session that must run as a known shopper, a logged-in
+        customer's token in particular. Every other header stays as it was.
+        """
+        clone = self.with_protocol(self.protocol_version)
+        clone.auth_headers["sw-context-token"] = token
+        return clone
+
     def unsigned(self) -> "Endpoint":
         """The same endpoint, sending no request signature."""
         clone = self.with_protocol(self.protocol_version)
