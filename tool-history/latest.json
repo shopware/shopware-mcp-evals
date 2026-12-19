@@ -364,11 +364,17 @@
       "name": "shopware-entity-read"
     },
     {
-      "description": "Get the field and association schema of a Shopware entity definition: field names, types, and associations for building shopware-entity-search criteria. Many-to-many associations name their mappingEntity (e.g. \"product_category\"), which shopware-entity-delete uses to remove a link. Fields and associations marked \"inheritable\": true can hold the parent's value on a variant, and reads return that inherited value. A variant can leave out required fields that are inheritable. On a variant, write only the fields you change: writing back an inherited value stops the variant from inheriting it, and deleting records of an inherited association, such as product_media, deletes them from the parent. Returns {success, data: {fields: [...], associations: [...]}}. See shopware://entities resource for all available entity names.",
+      "description": "Get the field and association schema of a Shopware entity definition: field names, types, and associations for building shopware-entity-search criteria. Fields add description, readOnly, immutable (set on create, rejected on update), maxLength, requiredOnCreate and allowedValues when they apply; strict says whether the write layer rejects values outside allowedValues (false: extensions may store their own, e.g. category.type). Many-to-many associations name their mappingEntity (e.g. \"product_category\"), which shopware-entity-delete uses to remove a link. Fields and associations marked \"inheritable\": true can hold the parent's value on a variant, and reads return that inherited value. A variant can leave out required fields that are inheritable. On a variant, write only the fields you change: writing back an inherited value stops the variant from inheriting it, and deleting records of an inherited association, such as product_media, deletes them from the parent. Returns {success, data: {fields: [...], associations: [...]}}. See shopware://entities resource for all available entity names.",
       "inputSchema": {
         "properties": {
           "entity": {
+            "description": "Entity name, e.g. \"product\". See the shopware://entities resource for the full list.",
             "type": "string"
+          },
+          "includeStoredValues": {
+            "default": false,
+            "description": "Also return storedValues for fields with a non-strict allowedValues list: up to 50 values already stored that the list does not name, e.g. types added by extensions. Needs the <entity>:read privilege. Defaults to false.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -415,7 +421,7 @@
       "name": "shopware-entity-search"
     },
     {
-      "description": "Create or update Shopware entity data. Always use dryRun=true (default) first to validate, then set dryRun=false to persist. If you don't already know the required fields, shopware-entity-schema will tell you. Returns validation result in dryRun mode, or the written entity data on commit. On a variant, send only the fields you change: reads return values inherited from the parent, and writing one back stops the variant from inheriting it. Many-to-many links (e.g. product categories) can only be added here. To remove one, use shopware-entity-delete on the mapping entity; a \"remove\" flag inside \"categories\" would be written to the category itself.",
+      "description": "Create or update Shopware entity data. Always use dryRun=true (default) first to validate, then set dryRun=false to persist. If you don't already know the required fields, shopware-entity-schema will tell you. Returns, in dryRun mode and on commit alike, each written record with its real operation: insert, update or delete. A dry run therefore shows whether a record would be created or updated, a many-to-many link that already exists included. Pass mode='create' or mode='update' to fail instead of silently doing the other; a many-to-many link can only be created, and creating one that exists succeeds. On a variant, send only the fields you change: reads return values inherited from the parent, and writing one back stops the variant from inheriting it. Many-to-many links (e.g. product categories) can only be added here. To remove one, use shopware-entity-delete on the mapping entity; a \"remove\" flag inside \"categories\" would be written to the category itself.",
       "inputSchema": {
         "properties": {
           "dryRun": {
@@ -425,6 +431,16 @@
           },
           "entity": {
             "description": "Entity name to write, e.g. \"product\" or \"category\". See the shopware://entities resource for the full list.",
+            "type": "string"
+          },
+          "mode": {
+            "default": "upsert",
+            "description": "upsert (default) creates or updates each record, depending on whether it exists. create fails if a record of the entity already exists, update fails if one does not exist, a record without id included. The mode applies to every record of the entity, nested ones included: mode create fails for a new variant with an existing parent, mode update for an existing product with a new child. Nested records of other entities, e.g. the tax of a new product, are still created or updated depending on whether they exist. On a failure nothing is written. A link of a mapping entity without own id, e.g. category_tag, cannot be updated, only created or deleted: mode update fails for it, and mode create succeeds for a link that already exists.",
+            "enum": [
+              "upsert",
+              "create",
+              "update"
+            ],
             "type": "string"
           },
           "payload": {

@@ -4,7 +4,7 @@
     "shopware-toolset-enable",
     "shopware-toolsets-list"
   ],
-  "server_instructions": "This MCP server exposes Store API capabilities. All operations run in the current sales-channel context and use Store API authentication headers. The advertised tool list is not the full catalogue: if no advertised tool matches the requested action, call shopware-tool-search first instead of assuming the action is unsupported, then use shopware-toolsets-list and shopware-toolset-enable to make a matched tool callable if your client cannot invoke it inline. Read the resource template shopware://openapi/store/entity/{entity} for the Store API schema of an entity: the fields the Store API exposes with their types and allowed values.",
+  "server_instructions": "This MCP server exposes Store API capabilities. All operations run in the current sales-channel context and use Store API authentication headers. The advertised tool list is not the full catalogue: if no advertised tool matches the requested action, call shopware-tool-search first instead of assuming the action is unsupported, then use shopware-toolsets-list and shopware-toolset-enable to make a matched tool callable if your client cannot invoke it inline.",
   "tools": [
     {
       "description": "Cancel a cart through the shared UCP cart capability. With dryRun=true the request is validated and run without persisting anything; the default false commits, as the UCP binding defines the tool. A dry run spends its idempotency key, so give the commit its own.",
@@ -577,7 +577,7 @@
       "name": "update_cart"
     },
     {
-      "description": "Update a checkout session through the shared UCP checkout capability. The checkout parameter is the UCP update_checkout request; the checkout id travels as the id parameter and must not appear inside checkout. Update is a full replacement: \"line_items\" is required and replaces the checkout contents, so resend every line you want to keep even when you only mean to change the buyer, the fulfillment or the discount codes. With dryRun=true the request is validated and run without persisting anything; the default false commits, as the UCP binding defines the tool. A dry run spends its idempotency key, so give the commit its own.",
+      "description": "Update a checkout session through the shared UCP checkout capability. The checkout parameter is the UCP update_checkout request; the checkout id travels as the id parameter and must not appear inside checkout. Update is a full replacement: \"line_items\" is required and replaces the checkout contents, so resend every line you want to keep even when you only mean to change the buyer, the fulfillment or the discount codes. Every entry of \"fulfillment.methods\" needs its \"type\" and \"line_item_ids\" as get_checkout returns them; to choose a shipping option, send that method with \"selected_option_id\" set on its group, e.g. {\"methods\": [{\"id\": \"shipping\", \"type\": \"shipping\", \"line_item_ids\": [...], \"groups\": [{\"id\": \"shipping\", \"selected_option_id\": \"<option id from get_checkout>\"}]}]}. With dryRun=true the request is validated and run without persisting anything; the default false commits, as the UCP binding defines the tool. A dry run spends its idempotency key, so give the commit its own.",
       "inputSchema": {
         "properties": {
           "checkout": {
