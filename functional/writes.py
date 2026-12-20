@@ -112,7 +112,6 @@ UNKNOWN_ENTITIES: tuple[UnknownEntity, ...] = (
         'unknown entity "product_translaton": no entity tool suggests a translation entity',
     ),
     UnknownEntity(TOO_LONG, None, "unknown entity over 64 characters: no entity tool suggests anything"),
-    # Known failure: the typo rule picks tax_rule, a country-specific override.
     UnknownEntity("tax_rate", "tax", 'unknown entity "tax_rate": every entity tool suggests tax'),
 )
 
