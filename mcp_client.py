@@ -757,7 +757,7 @@ def _with_ucp_meta(tool: str, arguments: JsonObject, endpoint: Endpoint) -> Json
     return ucp.call_arguments(tool, arguments, endpoint.auth_headers.get("UCP-Agent"))
 
 
-def mcp_request(method: str, params: JsonObject, session_id: str, endpoint: Endpoint = ADMIN) -> McpResponse:
+def mcp_request(session_id: str, method: str, params: JsonObject, endpoint: Endpoint = ADMIN) -> McpResponse:
     """Any other JSON-RPC request on a session, such as resources/templates/list or
     completion/complete. Returns the full response dict, error replies included."""
     return _rpc_json(method, params, session_id, rpc_id=9, endpoint=endpoint)

@@ -223,7 +223,7 @@ def _labelled(what: str, problem: str | None) -> str | None:
 
 
 def templates(session: str, endpoint: Endpoint) -> list[str]:
-    resp = mcp_request("resources/templates/list", {}, session, endpoint=endpoint)
+    resp = mcp_request(session, "resources/templates/list", {}, endpoint=endpoint)
     if "error" in resp:
         raise RuntimeError(f"resources/templates/list failed: {as_object(resp.get('error')).get('message')}")
     result = as_object(resp.get("result"))
@@ -235,7 +235,7 @@ def completions(session: str, endpoint: Endpoint, value: str) -> list[str]:
         "ref": {"type": "ref/resource", "uri": TEMPLATE},
         "argument": {"name": "entity", "value": value},
     }
-    resp = mcp_request("completion/complete", params, session, endpoint=endpoint)
+    resp = mcp_request(session, "completion/complete", params, endpoint=endpoint)
     if "error" in resp:
         raise RuntimeError(f"completion/complete failed: {as_object(resp.get('error')).get('message')}")
     return [str(v) for v in as_list(as_object(as_object(resp.get("result")).get("completion")).get("values"))]

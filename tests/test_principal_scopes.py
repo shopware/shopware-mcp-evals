@@ -143,7 +143,7 @@ def run(monkeypatch: pytest.MonkeyPatch, lane: Lane, provision: bool = True) -> 
     monkeypatch.setattr(S, "read_result", read)
     monkeypatch.setattr(S.lane, "first_entity_id", const(STORED))
 
-    def request(method: str, params: JsonObject, session: str, endpoint: Endpoint = ADMIN) -> McpResponse:
+    def request(session: str, method: str, params: JsonObject, endpoint: Endpoint = ADMIN) -> McpResponse:
         own(session, endpoint)
         return lane.request(method, params, session)
 
