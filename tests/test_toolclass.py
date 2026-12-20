@@ -16,6 +16,7 @@ import pytest
 
 import toolclass as TC
 from eval.result_schema import JsonObject, ToolDef, as_list, as_object
+from mcp_client import DEFAULT_PUBLISHED_TOOLS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -84,7 +85,8 @@ def test_the_admin_catalogue_is_fully_covered_with_no_stale_entries() -> None:
     """
     classified = TC.all_classified()
     assert not set(SNAPSHOT_TOOLS) - classified, "admin tools with no class"
-    stale = {t for t in classified - set(SNAPSHOT_TOOLS) if t not in _store_owned()}
+    # A build may leave the default-published tools out, the snapshot's included.
+    stale = {t for t in classified - set(SNAPSHOT_TOOLS) if t not in _store_owned() | DEFAULT_PUBLISHED_TOOLS}
     assert not stale, f"classified but no longer in the admin catalogue: {sorted(stale)}"
 
 

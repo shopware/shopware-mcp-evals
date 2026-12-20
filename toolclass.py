@@ -94,6 +94,12 @@ CORE_READ_ONLY = frozenset(
         # here rather than in ucp.py and survives that plugin's removal. Takes
         # no parameters at all, so there is nothing to mutate with.
         "shopware-store-api-context",
+        # Returns an anonymised report and a link to a prefilled form, and sends
+        # nothing: the data leaves the shop only if a human opens the link. It
+        # declares no privileges and `readOnlyHint: true`. Not every build has
+        # it (see mcp_client.DEFAULT_PUBLISHED_TOOLS), but one that does
+        # registers it, and the registry check fails on an unclassified tool.
+        "shopware-mcp-feedback",
     }
 )
 
