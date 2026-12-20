@@ -66,6 +66,7 @@ from eval.runner import (
     error_result,
     fetch_system_prompt,
     fixtures_path_for,
+    is_answering,
     load_fixtures,
     probe_catalogue,
     resolve_lane_substitutions,
@@ -73,11 +74,11 @@ from eval.runner import (
     settle,
     skipped_result,
     structured_bytes,
+    terminal_tools_for,
 )
 from mcp_client import (
     BASE,
     DEFAULT_PROTOCOL_VERSION,
-    META_TOOLS,
     PROTOCOL_REVISIONS,
     SW_ACCESS_KEY,
     SW_BASE_URL,
@@ -271,11 +272,12 @@ def turns_for(calls: list[JsonObject], reached: list[ToolUse]) -> list[int]:
 def grade(fixture: Fixture, entries: list[JsonObject], transcript: Transcript, endpoint: Endpoint) -> FixtureResult:
     """The verdict on one Claude Code run, by the runner's rules.
 
-    Replays the proxy's calls into a DiscoveryState: answering calls through the
-    runner's `_handle_answering_call` (fed the reply the proxy already got, so
-    nothing is called twice), meta-tools recorded the way the runner records
-    them. Calls after the one that settled the fixture are ignored, as the
-    runner would never have made them.
+    Replays the proxy's calls into a DiscoveryState, split by the runner's own
+    `is_answering`: answering calls through the runner's
+    `_handle_answering_call` (fed the reply the proxy already got, so nothing is
+    called twice), discovery flow recorded the way the runner records it.
+    Calls after the one that settled the fixture are ignored, as the runner
+    would never have made them.
     """
     if transcript.mcp_status != "connected":
         raise ClaudeCodeError(f"the proxy did not connect (status {transcript.mcp_status or 'absent'})")
@@ -287,8 +289,7 @@ def grade(fixture: Fixture, entries: list[JsonObject], transcript: Transcript, e
         raise ClaudeCodeError(f"Claude Code ended in error ({transcript.subtype}): {detail}")
 
     expected_tool = fixture.get("expected_tool")
-    acceptable = set(fixture.get("acceptable_tools", []))
-    terminal_tools = ({expected_tool} | acceptable) if expected_tool else acceptable
+    terminal_tools = terminal_tools_for(fixture)
 
     st = DiscoveryState(arm="discovery")
     surfaces = [
@@ -313,7 +314,7 @@ def grade(fixture: Fixture, entries: list[JsonObject], transcript: Transcript, e
         )
         response = cast(McpResponse, cast(object, as_object(entry.get("response"))))
 
-        if call["name"] in terminal_tools or call["name"] not in META_TOOLS:
+        if is_answering(fixture, call, terminal_tools):
 
             def logged(_tool: str, _args: JsonObject, response: McpResponse = response) -> McpResponse:
                 return response

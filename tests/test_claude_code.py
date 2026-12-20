@@ -420,6 +420,47 @@ def test_a_negative_fixture_passes_by_answering_in_prose() -> None:
     assert r["passed"] is True and r.get("fail_reason") is None
 
 
+FEEDBACK = "shopware-mcp-feedback"
+CONTEXT = "shopware-store-api-context"
+
+
+def test_a_feedback_report_that_nothing_fits_is_the_decline_as_in_the_runner() -> None:
+    """eval.runner.is_answering: the runner passed this and grade() used to fail it."""
+    report: JsonObject = {"category": "missing_capability", "goal": "the weather"}
+    entries = [call_entry(1, FEEDBACK, report, text_reply('{"report": "r"}'))]
+    r = view(C.grade(fixture(None, expect_no_tool=True), entries, transcript((FEEDBACK, report, 1)), mcp_client.ADMIN))
+    assert r["passed"] is True and r.get("fail_reason") is None
+    assert r.get("selected_tool") is None
+    assert [as_object(m)["tool"] for m in as_list(r["meta_calls"])] == [FEEDBACK]
+
+
+def test_a_feedback_report_of_another_kind_still_answers_a_negative_fixture() -> None:
+    report: JsonObject = {"category": "error", "summary": "it broke"}
+    entries = [call_entry(1, FEEDBACK, report, text_reply('{"report": "r"}'))]
+    r = view(C.grade(fixture(None, expect_no_tool=True), entries, transcript((FEEDBACK, report, 1)), mcp_client.ADMIN))
+    assert r["passed"] is False
+    assert r["selected_tool"] == FEEDBACK
+
+
+def test_an_allowed_read_before_declining_passes_as_in_the_runner() -> None:
+    entries = [call_entry(1, CONTEXT, {}, text_reply('{"customer": null}'))]
+    negative = fixture(None, expect_no_tool=True, allowed_reads=[CONTEXT])
+    r = view(C.grade(negative, entries, transcript((CONTEXT, {}, 1)), mcp_client.STORE))
+    assert r["passed"] is True and r.get("fail_reason") is None
+    assert [as_object(m)["tool"] for m in as_list(r["meta_calls"])] == [CONTEXT]
+
+
+def test_acting_after_an_allowed_read_still_fails() -> None:
+    entries = [
+        call_entry(1, CONTEXT, {}, text_reply('{"customer": null}')),
+        call_entry(2, READ, {"entity": "product"}, text_reply('{"data": {}}')),
+    ]
+    negative = fixture(None, expect_no_tool=True, allowed_reads=[CONTEXT])
+    r = view(C.grade(negative, entries, transcript((CONTEXT, {}, 1), (READ, {}, 2)), mcp_client.STORE))
+    assert r["passed"] is False
+    assert r["selected_tool"] == READ
+
+
 def test_running_out_of_turns_without_an_answer_is_the_step_cap() -> None:
     entries = [call_entry(1, SEARCH, {}, search_reply())]
     t = transcript((SEARCH, {}, 1), subtype="error_max_turns")

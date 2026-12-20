@@ -695,19 +695,9 @@ def run_fixture_discovery(
     arm: str = "discovery",
 ) -> FixtureResult:
     prompt = fixture["prompt"]
-    # Absent on a negative fixture, where no tool is the right answer. The
-    # terminal set is then just `acceptable` (normally empty), which is correct:
-    # every non-meta call is already terminal, so any tool the model reaches for
-    # is recorded and graded as the over-trigger it is.
+    # Absent on a negative fixture, where no tool is the right answer.
     expected_tool = fixture.get("expected_tool")
-    acceptable = set(fixture.get("acceptable_tools", []))
-    terminal_tools = ({expected_tool} | acceptable) if expected_tool else acceptable
-    # Read-only lookups a negative fixture lets the model make before declining,
-    # because the prompt gives it a legitimate reason to: "the points I have
-    # collected" is about whoever is logged in, and only the context tool says who
-    # that is. They are run like meta calls, so a model that reads and then
-    # declines passes, and one that reads and then acts still fails.
-    allowed_reads: set[str] = set(fixture.get("allowed_reads", [])) if is_negative(fixture) else set()
+    terminal_tools = terminal_tools_for(fixture)
     prov = PROVIDERS[provider]
 
     # `preloaded` pins every toolset at CONNECT time (shopware/shopware#20509),
@@ -834,18 +824,7 @@ def run_fixture_discovery(
         tool_results: list[tuple[str, str]] = []
         catalog_changed = False
         for call in turn["tool_calls"]:
-            # Any non-meta call is an answer. Meta navigation tools that are NOT
-            # the expected answer (e.g. shopware-toolsets-list on the way to
-            # toolset-enable) fall through and are executed as discovery flow —
-            # listing toolsets before enabling one is correct.
-            #
-            # On a negative fixture, a feedback report saying nothing fits is the
-            # decline itself (see is_decline), so it runs as discovery flow too,
-            # and so does a read the fixture allows (`allowed_reads`).
-            answering = (call["name"] in terminal_tools or call["name"] not in META_TOOLS) and (
-                call["name"] not in allowed_reads
-            )
-            if answering and not is_decline(fixture, call["name"], call["input"]):
+            if is_answering(fixture, call, terminal_tools):
                 if _handle_answering_call(st, call, fixture, terminal_tools, session_id, endpoint, tool_results):
                     break
                 continue
@@ -887,6 +866,45 @@ def run_fixture_discovery(
             st.fail_reason = "step_cap"
 
     return settle(st, fixture, round(time.time() - t0, 2))
+
+
+def terminal_tools_for(fixture: Fixture) -> set[str]:
+    """The tools that answer `fixture` correctly: `expected_tool` and `acceptable_tools`.
+
+    Absent `expected_tool` on a negative fixture, where no tool is the right
+    answer, this is just `acceptable` (normally empty), which is correct: every
+    non-meta call is then terminal, so any tool the model reaches for is
+    recorded and graded as the over-trigger it is.
+    """
+    expected_tool = fixture.get("expected_tool")
+    acceptable = set(fixture.get("acceptable_tools", []))
+    return ({expected_tool} | acceptable) if expected_tool else acceptable
+
+
+def is_answering(fixture: Fixture, call: ToolCall, terminal_tools: set[str]) -> bool:
+    """Whether `call` answers the fixture, rather than being discovery flow.
+
+    Apart from the loop for the same reason as settle: eval/claude_code.py
+    replays Claude Code's calls and has to split them by exactly this rule, and
+    a copy of it there already missed both exemptions below once.
+
+    Any non-meta call is an answer. Meta navigation tools that are NOT the
+    expected answer (e.g. shopware-toolsets-list on the way to toolset-enable)
+    are discovery flow: listing toolsets before enabling one is correct.
+
+    Two calls on a negative fixture are discovery flow too. A feedback report
+    saying nothing fits is the decline itself (see is_decline). And the
+    fixture's `allowed_reads` are read-only lookups the prompt gives a
+    legitimate reason for: "the points I have collected" is about whoever is
+    logged in, and only the context tool says who that is. A model that reads
+    and then declines passes, one that reads and then acts still fails.
+    """
+    name = call["name"]
+    if name not in terminal_tools and name in META_TOOLS:
+        return False
+    if is_negative(fixture) and name in fixture.get("allowed_reads", []):
+        return False
+    return not is_decline(fixture, name, call["input"])
 
 
 def settle(st: DiscoveryState, fixture: Fixture, latency: float) -> FixtureResult:
