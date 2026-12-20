@@ -17,6 +17,12 @@ tool of the trunk lane. Do not reword a query to make it pass.
 A change that trades queries has to move them in and out of `MISSES`, so the
 trade shows in its diff.
 
+`MISSES` is not a second `functional/known_failures.py`, and the opposite rule
+for a fix is on purpose. A known failure is a check failing for a filed bug, so
+its pass only asks for the entry to be deleted. A miss here is a ranking result
+of the scorer, not a filed bug, and the change that fixes one query may cost
+another: failing on the fix is what puts both halves of that trade in one diff.
+
 On integration/mcp-iteration-5 (0590a76d9ec) the lane passes 63 of 64;
 trunk's scorer passes 49 of the same queries offline.
 """
