@@ -859,7 +859,7 @@ MCP server between the two that forwards a call only the way the runner would
 make it: `dryRun` forced on a dry-runnable tool, an unsafe or unclassified one
 not forwarded at all (Claude is told it was recorded). It logs every call, and
 the fixture is graded from that log by the runner's own code
-(`_handle_answering_call`, `settle`), so a pass means what it means there.
+(`is_answering`, `handle_answering_call`, `settle`), so a pass means what it means there.
 `--strict-mcp-config`, `--tools ""` and `--setting-sources ""` keep your own MCP
 servers, built-in tools, settings and hooks out of the run, and it runs in a
 temporary directory so this repository's AGENTS.md, which names every tool, is

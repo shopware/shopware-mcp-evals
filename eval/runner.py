@@ -467,7 +467,7 @@ def openai_turn(
 # ---------------------------------------------------------------------------
 
 
-def _surface_tokens(tools: list[JsonObject]) -> int:
+def surface_tokens_of(tools: list[JsonObject]) -> int:
     """Rough token cost of the advertised tool list.
 
     Chars/4, deliberately: an exact count needs a tokenizer per provider and
@@ -786,7 +786,7 @@ def run_fixture_discovery(
     # paid on later turns once discovery had pulled tools in. The gap between
     # them is the discovery layer's real context bill.
     st = DiscoveryState(arm=arm)
-    st.surface_tokens = _surface_tokens(tools)
+    st.surface_tokens = surface_tokens_of(tools)
     st.surface_tokens_peak = st.surface_tokens
 
     messages: list[JsonObject] = []
@@ -825,7 +825,7 @@ def run_fixture_discovery(
         catalog_changed = False
         for call in turn["tool_calls"]:
             if is_answering(fixture, call, terminal_tools):
-                if _handle_answering_call(st, call, fixture, terminal_tools, session_id, endpoint, tool_results):
+                if handle_answering_call(st, call, fixture, terminal_tools, session_id, endpoint, tool_results):
                     break
                 continue
 
@@ -850,7 +850,7 @@ def run_fixture_discovery(
 
         if catalog_changed:
             tools = prov.tools_for(list(catalog.values()))
-            st.surface_tokens_peak = max(st.surface_tokens_peak, _surface_tokens(tools))
+            st.surface_tokens_peak = max(st.surface_tokens_peak, surface_tokens_of(tools))
 
         builder_output = turn["tool_result_builder"](tool_results)
         if isinstance(builder_output, list):
@@ -950,7 +950,7 @@ def customer_endpoint(endpoint: Endpoint) -> Endpoint:
     return endpoint.with_context_token(token)
 
 
-def _handle_answering_call(
+def handle_answering_call(
     st: DiscoveryState,
     call: ToolCall,
     fixture: Fixture,

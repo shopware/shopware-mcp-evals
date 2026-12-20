@@ -17,8 +17,8 @@ execute its calls. Two things follow, and this module is built around both:
     user's own MCP servers out, `--tools ""` the built-in tools.
   * Grading. The verdict comes from the proxy's log of what Claude Code really
     called, replayed into the runner's own `DiscoveryState` through the
-    runner's own `_handle_answering_call` and `settle`, so a pass means here
-    what it means there.
+    runner's own `is_answering`, `handle_answering_call` and `settle`, so a
+    pass means here what it means there.
 
 It needs a logged-in `claude` on PATH and no API key: it bills the user's Claude
 subscription, one `claude -p` process per fixture.
@@ -59,13 +59,12 @@ from eval.runner import (
     ConfigError,
     DiscoveryState,
     ToolCall,
-    _handle_answering_call,
-    _surface_tokens,
     apply_substitutions,
     build_report,
     error_result,
     fetch_system_prompt,
     fixtures_path_for,
+    handle_answering_call,
     is_answering,
     load_fixtures,
     probe_catalogue,
@@ -74,6 +73,7 @@ from eval.runner import (
     settle,
     skipped_result,
     structured_bytes,
+    surface_tokens_of,
     terminal_tools_for,
 )
 from mcp_client import (
@@ -274,7 +274,7 @@ def grade(fixture: Fixture, entries: list[JsonObject], transcript: Transcript, e
 
     Replays the proxy's calls into a DiscoveryState, split by the runner's own
     `is_answering`: answering calls through the runner's
-    `_handle_answering_call` (fed the reply the proxy already got, so nothing is
+    `handle_answering_call` (fed the reply the proxy already got, so nothing is
     called twice), discovery flow recorded the way the runner records it.
     Calls after the one that settled the fixture are ignored, as the runner
     would never have made them.
@@ -293,7 +293,7 @@ def grade(fixture: Fixture, entries: list[JsonObject], transcript: Transcript, e
 
     st = DiscoveryState(arm="discovery")
     surfaces = [
-        _surface_tokens(cast(list[JsonObject], as_list(e.get("tools"))))
+        surface_tokens_of(cast(list[JsonObject], as_list(e.get("tools"))))
         for e in entries
         if e.get("event") == "tools_list"
     ]
@@ -319,7 +319,7 @@ def grade(fixture: Fixture, entries: list[JsonObject], transcript: Transcript, e
             def logged(_tool: str, _args: JsonObject, response: McpResponse = response) -> McpResponse:
                 return response
 
-            _handle_answering_call(st, call, fixture, terminal_tools, "", endpoint, [], call_tool=logged)
+            handle_answering_call(st, call, fixture, terminal_tools, "", endpoint, [], call_tool=logged)
             continue
 
         outcome = read_result(response)

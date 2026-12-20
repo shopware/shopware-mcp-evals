@@ -434,7 +434,8 @@ python -m functional.runner --endpoint store --allow-mutations
 # local and advisory: never gated, never compared with the arms above. Claude
 # Code talks to eval/claude_code_proxy.py, which forwards a call only the way the
 # runner would (dryRun forced, unsafe tools not executed) and logs it; grading
-# replays that log through the runner's own _handle_answering_call and settle.
+# replays that log through the runner's own is_answering, handle_answering_call
+# and settle.
 # Per-fixture transcripts and logs: results/claude-code-<ts>/<fixture-id>/.
 .venv/bin/python3 -m eval.claude_code --id entity_search_orders --model haiku
 
