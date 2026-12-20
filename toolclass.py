@@ -49,6 +49,7 @@ CORE_DRY_RUNNABLE = frozenset(
         "merchant-cart-checkout",
         "merchant-product-create",
         "shopware-entity-delete",
+        "shopware-entity-sync",
         "shopware-entity-upsert",
         "shopware-order-state",
         "shopware-system-config-write",
