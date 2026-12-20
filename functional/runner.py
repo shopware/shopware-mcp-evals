@@ -73,6 +73,7 @@ from mcp_client import (
     ALL_TOOLSETS,
     BASE,
     DEFAULT_PROTOCOL_VERSION,
+    DEFAULT_PUBLISHED_TOOLS,
     META_TOOLS,
     PROTOCOL_REVISIONS,
     SW_ACCESS_KEY,
@@ -268,21 +269,21 @@ def _ucp_default_published(session: str, endpoint: Endpoint) -> frozenset[str]:
 
 
 def _core_default_published(endpoint: Endpoint) -> frozenset[str]:
-    """What the server publishes next to the meta-tools: reachable with
-    `?toolsets=all`, yet in no toolset.
+    """What the server should publish next to the meta-tools: the suite's own
+    DEFAULT_PUBLISHED_TOOLS, as far as `?toolsets=all` reaches them.
 
-    Read off the server rather than listed here, because it changes with the
-    build: `shopware-mcp-feedback` sits there from shopware/shopware#23707 on,
-    an older build (the pinned trunk) publishes nothing but the meta-tools, and
-    `shopware.mcp.feedback_tool_enabled: false` removes it again. A deferred
-    tool leaking onto the default surface is still caught: it belongs to a
-    toolset, so it is not in this set."""
-    session, _ = mcp_init(endpoint=endpoint)
-    in_toolsets = {tool for ts in load_toolsets(session, endpoint) for tool in ts.get("tools", [])}
+    The list is the suite's, the intersection the server's. `shopware-mcp-feedback`
+    sits there from shopware/shopware#23707 on, a build without it publishes
+    nothing but the meta-tools, and `shopware.mcp.feedback_tool_enabled: false`
+    removes it again, so its absence passes. Reading the whole set off the server
+    (every reachable tool in no toolset) made the expectation follow the build: a
+    tool registered without a toolset then counted as published and its leak onto
+    the default surface passed, which is the leak verify_default_surface exists
+    to catch."""
     pinned = endpoint.with_toolsets(ALL_TOOLSETS)
     pinned_session, _ = mcp_init(endpoint=pinned)
     reach = {t.get("name", "") for t in mcp_tools_list_all(pinned_session, endpoint=pinned)}
-    return frozenset(reach - in_toolsets - META_TOOLS)
+    return DEFAULT_PUBLISHED_TOOLS & reach
 
 
 # The server before shopware/shopware#21772: the pin changes what tools/list
@@ -1073,9 +1074,8 @@ class Catalogue:
 
     @property
     def published_by_default(self) -> frozenset[str]:
-        """Tools in no toolset besides the meta-tools; see _core_default_published."""
-        in_toolsets = {tool for tools in self.toolsets.values() for tool in tools}
-        return frozenset(self.tools - in_toolsets - META_TOOLS)
+        """DEFAULT_PUBLISHED_TOOLS as far as this catalogue has them; see _core_default_published."""
+        return DEFAULT_PUBLISHED_TOOLS & self.tools
 
     def toolset_of(self, tool: str) -> str:
         return next((name for name, tools in sorted(self.toolsets.items()) if tool in tools), "")
