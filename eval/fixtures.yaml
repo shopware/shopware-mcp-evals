@@ -411,6 +411,36 @@ fixtures:
     expected_tool: shopware-entity-upsert
     expected_toolset: entity
 
+  - id: entity_sync_tax_import
+    category: unambiguous
+    prompt: "Import these three tax rates in one go: Reduced at 7%, Zero at 0% and Super-reduced at 5.5%."
+    expected_tool: shopware-entity-sync
+    expected_toolset: entity
+    notes: >
+      Canonical bulk create. A tax needs only name and taxRate, so the dry run
+      reports three inserts without any id from the lane.
+
+  - id: entity_sync_brands_paraphrase
+    category: unambiguous
+    prompt: "I have twenty new brands to add, called Brand 01 up to Brand 20. Get them all in with a single step rather than one by one."
+    expected_tool: shopware-entity-sync
+    expected_toolset: entity
+    notes: >
+      Paraphrase without "import", "bulk", "sync" or "batch". Brands are
+      product_manufacturer, which needs only a name. The sync description
+      claims many records at once for itself and sends one or a few to upsert.
+
+  - id: disambig_sync_vs_upsert
+    category: disambiguation
+    prompt: "Create a new tax rate called Reduced at 7% and move product {product_id} onto it. Both changes have to happen together or not at all."
+    expected_tool: shopware-entity-sync
+    expected_toolset: entity
+    notes: >
+      Two entities, one transaction: only sync runs both writes atomically.
+      Two upsert calls would each commit on their own. The model has to mint
+      the new tax id itself so the product can reference it, which sync's dry
+      run checks across the operations of the batch.
+
   - id: entity_delete_media
     category: unambiguous
     prompt: "Delete the media file 019efaa55600747b89ba85246b03de71 for good."
