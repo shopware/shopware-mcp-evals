@@ -9,12 +9,9 @@
 # deliberately excludes. That is how this landed red on 10 errors in
 # eval/compare_runs.py that are 0 locally.
 .basedpyright/
-results/*.json
-# Per-run job-summary rows (eval/runner.py --summary-row); `results/*.json` above
-# only covers the top level.
-results/rows/
-# Per-fixture transcripts and proxy logs of `python -m eval.claude_code`.
-results/claude-code-*/
+# Run reports, summary rows, Claude Code transcripts and any hand-kept baseline
+# (e.g. results/i5/): nothing under results/ is ever committed.
+results/
 __pycache__/
 *.pyc
 .venv/
