@@ -6,7 +6,7 @@
 
 > **Status (2026-12-22).** Links are pinned to evals `474b6b8` and Shopware `15aee911298c`.
 > Done since: both items under [Related review work](#related-review-work) (`35720b3`, `ea65e59`) and the decline handling in P2 (`ea65e59`).
-> Open: the rest of P1–P3.
+> What is still open is tracked in [`mcp-iteration-5-open.md`](mcp-iteration-5-open.md).
 
 **The [manual Claude.ai connection check](https://github.com/shopware/shopware-mcp-evals/blob/474b6b841b50c2e1ea2d4a47f07bc5a30dcf568b/docs/coverage.md#L175) passed.**
 We approved the real Shopware Administration consent page with the public OAuth client `claude-ai`, connected to `/api/_mcp?toolsets=all` and saw 22 Core and Commercial tools in Claude.

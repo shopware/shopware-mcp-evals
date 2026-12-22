@@ -17,7 +17,10 @@ plan is mostly done:
   (`refuse_unattributed_prompts` in `eval/runner.py`), and the snapshot
   refresh. The toollint ceiling for `string_params_unconstrained` settled at
   74, not 72 or 78.
-- **Open:** open issues 3–6 and G9. The scorer port is superseded by G1.
+- **Since fixed upstream:** open issues 2 and 5, and most of 3. The scorer
+  port is superseded by G1.
+- **Still open:** see [`mcp-iteration-5-open.md`](mcp-iteration-5-open.md),
+  the one list of what is left.
 - `results/i5/` and `results/i5r2/` are local only (`results/` is ignored).
   Keep them for the comparison once iteration 5 is on trunk.
 
