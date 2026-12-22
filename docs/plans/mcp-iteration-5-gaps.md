@@ -4,6 +4,23 @@ Status: measured 2026-12-04 against shopware `integration/mcp-iteration-5` @
 `c02503201c8` on the local trunk lane. Round 1 (`b7784a460c5`) is in
 https://github.com/shopware/shopware-mcp-evals/pull/147.
 
+## Status (2026-12-22)
+
+The measurements below are a record of 2026-12-04 and stay as written. The
+plan is mostly done:
+
+- **Done:** G1 (`functional/search_ranking.py`), G2 (`functional/writes.py`;
+  `tax_rate` now suggests `tax`, so open issue 1 is fixed upstream), G3, G4 and
+  G5 (`functional/principal_scopes.py`), G6 (`functional/app_capabilities.py`),
+  G7 (`functional/tool_annotations.py`, `functional/writes.py`), G8
+  (`functional/checks.py`), the unattributed-context-prompt refusal
+  (`refuse_unattributed_prompts` in `eval/runner.py`), and the snapshot
+  refresh. The toollint ceiling for `string_params_unconstrained` settled at
+  74, not 72 or 78.
+- **Open:** open issues 3–6 and G9. The scorer port is superseded by G1.
+- `results/i5/` and `results/i5r2/` are local only (`results/` is ignored).
+  Keep them for the comparison once iteration 5 is on trunk.
+
 ## Where round 2 stands
 
 | layer | round 1 (`b7784a460c5`) | round 2 (`c02503201c8`) |
