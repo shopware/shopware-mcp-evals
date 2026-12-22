@@ -14,6 +14,10 @@ write is a dry run, so nothing is written.
   no id oracle    a caller with neither gets the same refusal, naming both, for
                   a stored and a missing id, so it cannot learn which ids exist
                   (39bd4a409ac)
+  sync batch      entity-sync previews a batch the role may write, and refuses
+                  the whole batch, naming the missing privilege, when one of its
+                  operations needs another entity's create or the delete the
+                  role does not hold
   DAL details     a refusal the DAL raises, for a nested record of another
                   entity, names the privilege in `details.privileges`, like one
                   the tool executor raises (84a073c5ff6)
@@ -57,6 +61,7 @@ from mcp_client import (
 from mcp_result import ToolOutcome, read_result
 
 UPSERT = "shopware-entity-upsert"
+SYNC = "shopware-entity-sync"
 TEMPLATE = "shopware://openapi/admin/entity/{entity}"
 SCOPED_ENTITY = SCOPED_RESOURCE.rsplit("/", 1)[1]
 OTHER_RESOURCE = "shopware://openapi/admin/entity/category"
@@ -72,6 +77,7 @@ UPDATE_ONLY_NO_CREATE = f"write privileges: {UPDATE} alone is refused mode=creat
 UPSERT_BY_ID = f"write privileges: mode=upsert needs {CREATE} for a new id and {UPDATE} for a stored one (admin)"
 NO_ID_ORACLE = "write privileges: without create and update, a stored and a missing id get the same refusal (admin)"
 DAL_DETAILS = "write privileges: a refusal from the DAL names the privilege in details.privileges (admin)"
+SYNC_BATCH = "write privileges: entity-sync refuses a whole batch, naming what one operation lacks (admin)"
 WRITE_LABELS = (
     CREATE_ONLY_CREATES,
     CREATE_ONLY_NO_UPDATE,
@@ -80,6 +86,7 @@ WRITE_LABELS = (
     UPSERT_BY_ID,
     NO_ID_ORACLE,
     DAL_DETAILS,
+    SYNC_BATCH,
 )
 
 TEMPLATE_KEPT = "resource allowlist: a concrete URI keeps its template in resources/templates/list (admin)"
@@ -216,6 +223,31 @@ def check_writes(rep: Reporter, endpoint: Endpoint, scoped: Scoped) -> None:
         "rules": [{"taxRuleTypeId": secrets.token_hex(16), "countryId": secrets.token_hex(16), "taxRate": 5}],
     }
     report(DAL_DETAILS, refused_naming(upserter(scoped.both)(nested), [f"{WRITE_ENTITY}_rule:create"]))
+    report(SYNC_BATCH, *check_sync_batch(endpoint, scoped.create_only, new))
+
+
+def check_sync_batch(endpoint: Endpoint, create_only: Principal, new: str) -> list[str | None]:
+    """A role with tax:create alone: its own insert passes, a batch that also
+    needs product_manufacturer:create or tax:delete is refused as a whole."""
+    ep = as_endpoint(create_only, endpoint).with_toolsets(ALL_TOOLSETS)
+    session, _ = mcp_init(endpoint=ep)
+
+    def sync(*extra: JsonObject) -> ToolOutcome:
+        own: JsonObject = {
+            "entity": WRITE_ENTITY,
+            "action": "upsert",
+            "payload": [{"id": new, "name": "mcp-evals probe", "taxRate": 3}],
+        }
+        args: JsonObject = {"operations": json.dumps([own, *extra]), "dryRun": True}
+        return read_result(mcp_call(session, SYNC, args, endpoint=ep))
+
+    brand: JsonObject = {"entity": "product_manufacturer", "action": "upsert", "payload": [{"name": "mcp-evals"}]}
+    delete: JsonObject = {"entity": WRITE_ENTITY, "action": "delete", "payload": [{"id": secrets.token_hex(16)}]}
+    return [
+        _labelled("own insert", accepted(sync(), "insert")),
+        _labelled("with a brand", refused_naming(sync(brand), ["product_manufacturer:create"])),
+        _labelled("with a delete", refused_naming(sync(delete), [f"{WRITE_ENTITY}:delete"])),
+    ]
 
 
 def _labelled(what: str, problem: str | None) -> str | None:

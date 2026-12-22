@@ -67,6 +67,7 @@ from functional.search_corpus import verify_search_corpus
 from functional.search_ranking import verify_search_ranking
 from functional.session_binding import verify_session_binding
 from functional.stateless import verify_stateless_era
+from functional.sync import verify_sync
 from functional.tool_annotations import verify_tool_annotations
 from functional.writes import verify_writes
 from mcp_client import (
@@ -1375,6 +1376,7 @@ def run_admin(rep: Reporter, endpoint: Endpoint, args: argparse.Namespace, sessi
     schema_session, _ = mcp_init(endpoint=endpoint)
     verify_tool_schemas(rep, schema_session, endpoint)
     verify_writes(rep, endpoint)
+    verify_sync(rep, endpoint)
     verify_search_ranking(rep, endpoint)
     verify_search_corpus(rep, endpoint)
     verify_tool_annotations(rep, endpoint)

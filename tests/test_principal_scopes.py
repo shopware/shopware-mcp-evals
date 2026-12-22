@@ -55,6 +55,7 @@ class Lane:
     dal_details: bool = True
     filters_templates: bool = True
     filters_completion: bool = True
+    sync_enforces: bool = True
 
     def needed(self, held: set[str], mode: str, record_id: str) -> list[str]:
         if mode == "create":
@@ -82,6 +83,18 @@ class Lane:
         operation = "update" if record_id == STORED else "insert"
         return ToolOutcome(shape="legacy", texts=(f'[{{"entity":"tax","operation":"{operation}"}}]',))
 
+    def sync(self, kind: str, args: JsonObject) -> ToolOutcome:
+        """The privilege every operation of the batch needs, checked before any is run."""
+        held = PRIVILEGES[kind]
+        needed: list[str] = []
+        for op in cast(list[JsonObject], json.loads(str(args["operations"]))):
+            needed.append(f"{op['entity']}:{'delete' if op['action'] == 'delete' else 'create'}")
+        missing = [p for p in needed if p not in held]
+        if missing and self.sync_enforces:
+            message = f"Missing privilege: {', '.join(missing)}"
+            return ToolOutcome(shape="legacy", error=ToolError(message, "missing_privilege", {"privileges": missing}))
+        return ToolOutcome(shape="legacy", texts=('{"results":[{"entity":"tax","operation":"insert"}]}',))
+
     def request(self, method: str, params: JsonObject, session: str) -> McpResponse:
         allowed = session == "SWIAone" or not self.filters_templates
         if method == "resources/templates/list":
@@ -107,7 +120,7 @@ class FakeApi:
 
 
 def run(monkeypatch: pytest.MonkeyPatch, lane: Lane, provision: bool = True) -> dict[str, tuple[str, str]]:
-    calls: list[tuple[str, JsonObject]] = []
+    calls: list[tuple[str, str, JsonObject]] = []
 
     def init(endpoint: Endpoint = ADMIN) -> tuple[str, str]:
         return endpoint.auth_headers["sw-access-key"], ""
@@ -123,13 +136,14 @@ def run(monkeypatch: pytest.MonkeyPatch, lane: Lane, provision: bool = True) -> 
 
     def call(session: str, tool: str, args: JsonObject, endpoint: Endpoint = ADMIN) -> McpResponse:
         own(session, endpoint)
-        assert tool == S.UPSERT and args["dryRun"] is True
-        calls.append((session, args))
+        assert tool in (S.UPSERT, S.SYNC) and args["dryRun"] is True
+        calls.append((session, tool, args))
         return {}
 
     def read(_resp: McpResponse) -> ToolOutcome:
-        session, args = calls[-1]
-        return lane.upsert(session.removeprefix("SWIA"), args)
+        session, tool, args = calls[-1]
+        kind = session.removeprefix("SWIA")
+        return lane.sync(kind, args) if tool == S.SYNC else lane.upsert(kind, args)
 
     @contextmanager
     def scoped(_api: object) -> Generator[Scoped]:
@@ -203,6 +217,7 @@ def test_a_provisioning_failure_is_a_failure(monkeypatch: pytest.MonkeyPatch) ->
         ),
         (Lane(hides_ids=False), {S.NO_ID_ORACLE}),
         (Lane(dal_details=False), {S.DAL_DETAILS}),
+        (Lane(sync_enforces=False), {S.SYNC_BATCH}),
         (Lane(filters_templates=False), {S.TEMPLATE_HIDDEN}),
         (Lane(filters_completion=False), {S.COMPLETION}),
     ],
@@ -219,3 +234,12 @@ def test_the_id_oracle_names_both_refusals(monkeypatch: pytest.MonkeyPatch) -> N
     assert status == "fail"
     assert "stored id: details.privileges ['tax:update']" in error
     assert "missing id: details.privileges ['tax:create']" in error
+
+
+def test_the_sync_batch_names_each_refusal_it_missed(monkeypatch: pytest.MonkeyPatch) -> None:
+    status, error = run(monkeypatch, Lane(sync_enforces=False))[S.SYNC_BATCH]
+
+    assert status == "fail"
+    assert "with a brand: accepted, expected missing_privilege" in error
+    assert "with a delete: accepted, expected missing_privilege" in error
+    assert "own insert" not in error

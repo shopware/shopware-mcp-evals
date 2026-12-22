@@ -38,7 +38,7 @@ did need it are fixed and merged to trunk. What is left falls into three groups:
 | 7 | "brand" gets no entity suggestion | product | not planned |
 | 8 | Input tokens up about 50% against the nightly | evals | explain before pinning |
 | 9 | Second validator misses | evals | investigate after |
-| 10 | Missing evals checks (6 items) | evals | follow-up PR |
+| 10 | Missing evals checks (5 of 6 open) | evals | follow-up PR |
 | 11 | Claude.ai transport and OAuth evidence | evals, manual | with Iteration 6 |
 | 12 | agentic-commerce `feature/sdk-v1` | evals | when it merges |
 
@@ -234,7 +234,7 @@ https://github.com/shopware/shopware-mcp-evals/pull/147.
 
 | Check | Source | Cost |
 |---|---|---|
-| Sync with a broken reference: refused, nothing partial written, pointer and record absent; and the two-operation positive control | staging handoff P1 | small, `functional/writes.py` |
+| Sync with a broken reference: refused, nothing partial written; and the two-operation positive control | staging handoff P1 | **done**, `functional/sync.py`, with eight more sync dry-run checks and the batch privilege check in `functional/principal_scopes.py`. It does not pin the absent pointer and record: item 6 may add them |
 | One order with its open transaction and delivery, so a multi-transition fixture acts on records that belong together | staging handoff P1 | medium, `lane.py` and `eval/runner.py` |
 | `includeStoredValues` must add a value that only exists in stored data, not just "no overlap" | staging handoff P2 | small |
 | Ranking rows: "average product price" ranks aggregate first, "mark payment as paid" state-transition first | staging handoff P2 | trivial, measured live above |
