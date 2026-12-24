@@ -51,6 +51,7 @@ from functional.customer import CustomerUnavailable, provision
 from functional.journeys import ORDER_GET, SECOND_ORDER_CHECK, Persona, run_second_order, run_ucp_journey
 from functional.large_results import NO_STORE_OFFLOAD, verify_large_results
 from functional.oauth import verify_oauth_flow
+from functional.principal_scopes import verify_principal_scopes
 from functional.principals import (
     PROBE_ARGS,
     PROBE_TOOL,
@@ -62,13 +63,18 @@ from functional.principals import (
 )
 from functional.reporting import LANES, Reporter, workflow_command
 from functional.result_format import ADMIN_PROBES, STORE_PROBES, verify_result_format
+from functional.search_corpus import verify_search_corpus
+from functional.search_ranking import verify_search_ranking
 from functional.session_binding import verify_session_binding
 from functional.stateless import verify_stateless_era
+from functional.sync import verify_sync
 from functional.tool_annotations import verify_tool_annotations
+from functional.writes import verify_writes
 from mcp_client import (
     ALL_TOOLSETS,
     BASE,
     DEFAULT_PROTOCOL_VERSION,
+    DEFAULT_PUBLISHED_TOOLS,
     META_TOOLS,
     PROTOCOL_REVISIONS,
     SW_ACCESS_KEY,
@@ -261,6 +267,24 @@ def _ucp_default_published(session: str, endpoint: Endpoint) -> frozenset[str]:
     (shopware/agentic-commerce#261) on they sit in the `ucp` toolset, and none do."""
     in_toolsets = {tool for ts in load_toolsets(session, endpoint) for tool in ts.get("tools", [])}
     return frozenset(ucp.all_classified()) - in_toolsets
+
+
+def _core_default_published(endpoint: Endpoint) -> frozenset[str]:
+    """What the server should publish next to the meta-tools: the suite's own
+    DEFAULT_PUBLISHED_TOOLS, as far as `?toolsets=all` reaches them.
+
+    The list is the suite's, the intersection the server's. `shopware-mcp-feedback`
+    sits there from shopware/shopware#23707 on, a build without it publishes
+    nothing but the meta-tools, and `shopware.mcp.feedback_tool_enabled: false`
+    removes it again, so its absence passes. Reading the whole set off the server
+    (every reachable tool in no toolset) made the expectation follow the build: a
+    tool registered without a toolset then counted as published and its leak onto
+    the default surface passed, which is the leak verify_default_surface exists
+    to catch."""
+    pinned = endpoint.with_toolsets(ALL_TOOLSETS)
+    pinned_session, _ = mcp_init(endpoint=pinned)
+    reach = {t.get("name", "") for t in mcp_tools_list_all(pinned_session, endpoint=pinned)}
+    return DEFAULT_PUBLISHED_TOOLS & reach
 
 
 # The server before shopware/shopware#21772: the pin changes what tools/list
@@ -671,7 +695,13 @@ def verify_admin_toolsets(rep: Reporter, session: str, endpoint: Endpoint) -> tu
     return entity_toolset, toolsets
 
 
-def verify_admin_discovery(rep: Reporter, endpoint: Endpoint, entity_toolset: str, toolsets: list[Toolset]) -> None:
+def verify_admin_discovery(
+    rep: Reporter,
+    endpoint: Endpoint,
+    entity_toolset: str,
+    toolsets: list[Toolset],
+    also_expected: frozenset[str] = NO_EXTRA_DEFAULT_TOOLS,
+) -> None:
     """Admin discovery mechanics: enable/isolation, deferred-callable,
     tool-search behavior, unknown-toolset rejection, activate-all completeness."""
     rep.section("v2: Discovery mechanics")
@@ -757,7 +787,7 @@ def verify_admin_discovery(rep: Reporter, endpoint: Endpoint, entity_toolset: st
         rep.check_fail("activate all toolsets", f"only {enabled_count}/{len(names_all)} enable calls succeeded")
 
     union_tools = {tool for ts in toolsets for tool in ts.get("tools", [])}
-    expected_full = META_TOOLS | union_tools
+    expected_full = META_TOOLS | also_expected | union_tools
     advertised_full = _advertised(rep, session_all, endpoint, "tools/list pagination after activate-all")
     if advertised_full is None:
         return
@@ -767,7 +797,7 @@ def verify_admin_discovery(rep: Reporter, endpoint: Endpoint, entity_toolset: st
     if not missing and not extra:
         rep.check_pass(
             f"all tools reachable: {len(advertised_set)}/{len(expected_full)} advertised after "
-            f"activating every toolset (3 meta + {len(union_tools)} toolset tools)"
+            f"activating every toolset ({len(META_TOOLS | also_expected)} default + {len(union_tools)} toolset tools)"
         )
     else:
         rep.check_fail(
@@ -1043,6 +1073,11 @@ class Catalogue:
     prompts: set[str]
     searched: set[str]
 
+    @property
+    def published_by_default(self) -> frozenset[str]:
+        """DEFAULT_PUBLISHED_TOOLS as far as this catalogue has them; see _core_default_published."""
+        return DEFAULT_PUBLISHED_TOOLS & self.tools
+
     def toolset_of(self, tool: str) -> str:
         return next((name for name, tools in sorted(self.toolsets.items()) if tool in tools), "")
 
@@ -1142,8 +1177,16 @@ def _verify_principal(rep: Reporter, principal: Principal, cat: Catalogue, suite
     probe_toolset = cat.toolset_of(PROBE_TOOL)
     control = cat.control_tool()
     try:
+        pinned = endpoint.with_toolsets(ALL_TOOLSETS)
+        pinned_session, _ = mcp_init(endpoint=pinned)
+        reach = {t.get("name", "") for t in mcp_tools_list_all(pinned_session, endpoint=pinned)}
+
+        # The meta-tools, plus what the server publishes beside them as far as
+        # this principal's allowlist reaches it: the feedback tool for "All" and
+        # an administrator, nothing for an unset or a two-tool allowlist.
+        default = META_TOOLS | (cat.published_by_default & reach)
         advertised = set(_advertised(rep, session, endpoint, f"allowlist: {who} tools/list") or ())
-        check(advertised == META_TOOLS, "is advertised only the meta-tools by default", f"saw {_names(advertised)}")
+        check(advertised == default, "is advertised only the default surface", _diff(default, advertised))
 
         listed = {ts["name"] for ts in mcp_toolsets_list(session, endpoint=endpoint)}
         if expect == "blocked":
@@ -1167,9 +1210,6 @@ def _verify_principal(rep: Reporter, principal: Principal, cat: Catalogue, suite
         else:
             check(not enable_error, f"can enable {probe_toolset}", enable_error[:120])
 
-        pinned = endpoint.with_toolsets(ALL_TOOLSETS)
-        pinned_session, _ = mcp_init(endpoint=pinned)
-        reach = {t.get("name", "") for t in mcp_tools_list_all(pinned_session, endpoint=pinned)}
         if expect == "blocked":
             check(reach == META_TOOLS, "reaches only the meta-tools with ?toolsets=all", f"reached {_names(reach)}")
         elif expect == "all":
@@ -1328,14 +1368,20 @@ def compares_revisions(rep: Reporter, endpoint: Endpoint) -> bool:
 
 def run_admin(rep: Reporter, endpoint: Endpoint, args: argparse.Namespace, session: str) -> None:
     verify_allowlist_matrix(rep, endpoint, provision=cast(bool, args.provision_principals))
-    verify_default_surface(rep, session, endpoint)
-    verify_connect_time_toolsets(rep, endpoint)
+    published = _core_default_published(endpoint)
+    verify_default_surface(rep, session, endpoint, also_expected=published)
+    verify_connect_time_toolsets(rep, endpoint, also_expected=published)
     entity_toolset, toolsets = verify_admin_toolsets(rep, session, endpoint)
-    verify_admin_discovery(rep, endpoint, entity_toolset, toolsets)
+    verify_admin_discovery(rep, endpoint, entity_toolset, toolsets, also_expected=published)
     schema_session, _ = mcp_init(endpoint=endpoint)
     verify_tool_schemas(rep, schema_session, endpoint)
+    verify_writes(rep, endpoint)
+    verify_sync(rep, endpoint)
+    verify_search_ranking(rep, endpoint)
+    verify_search_corpus(rep, endpoint)
     verify_tool_annotations(rep, endpoint)
     verify_session_binding(rep, endpoint, provision=cast(bool, args.provision_principals))
+    verify_principal_scopes(rep, endpoint, provision=cast(bool, args.provision_principals))
     if compares_revisions(rep, endpoint):
         verify_result_format(rep, endpoint, ADMIN_PROBES)
         verify_large_results(rep, endpoint, provision=cast(bool, args.provision_principals))

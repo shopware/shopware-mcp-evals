@@ -85,6 +85,15 @@ META_TOOLS = {
 # everything else. Same on the admin and Store API endpoints.
 DEFAULT_SURFACE = set(META_TOOLS)
 
+# Tools a build may publish next to the meta-tools while belonging to no toolset.
+# Owned by the suite rather than read off the server, so a tool registered
+# without a toolset still fails the default-surface checks. Optional on purpose:
+# `shopware-mcp-feedback` arrived with shopware/shopware#23707, the rebuilt
+# integration/mcp-iteration-5 leaves it out, and
+# `shopware.mcp.feedback_tool_enabled: false` removes it, so the checks expect
+# only the part of this set the server actually reaches.
+DEFAULT_PUBLISHED_TOOLS: frozenset[str] = frozenset({"shopware-mcp-feedback"})
+
 
 def load_env() -> None:
     env_file.load_env(BASE)
@@ -746,6 +755,12 @@ def _with_ucp_meta(tool: str, arguments: JsonObject, endpoint: Endpoint) -> Json
     only other UCP reference in this module — see ucp.call_arguments. Returns
     `arguments` untouched for every non-UCP tool, so the admin path is too."""
     return ucp.call_arguments(tool, arguments, endpoint.auth_headers.get("UCP-Agent"))
+
+
+def mcp_request(session_id: str, method: str, params: JsonObject, endpoint: Endpoint = ADMIN) -> McpResponse:
+    """Any other JSON-RPC request on a session, such as resources/templates/list or
+    completion/complete. Returns the full response dict, error replies included."""
+    return _rpc_json(method, params, session_id, rpc_id=9, endpoint=endpoint)
 
 
 def mcp_read_resource(session_id: str, uri: str, endpoint: Endpoint = ADMIN) -> McpResponse:

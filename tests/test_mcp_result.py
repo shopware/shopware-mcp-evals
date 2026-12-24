@@ -91,6 +91,29 @@ def test_a_legacy_failure_carries_the_code_core_now_sends() -> None:
     assert outcome.failure == "Entity no_such_entity is unknown", "the message, never the raw JSON"
 
 
+def test_a_legacy_failure_carries_its_details_next_to_the_message() -> None:
+    """Before 2025-06-18 the suggestion and the missing privileges arrive beside
+    the message, not inside a structured error object."""
+    outcome = read_result(
+        result(
+            text(
+                {
+                    "success": False,
+                    "error": 'Entity "products" not found. Did you mean "product"?',
+                    "code": "invalid_arguments",
+                    "details": {"suggestion": "product"},
+                }
+            ),
+            is_error=True,
+        )
+    )
+
+    assert outcome.error == ToolError(
+        'Entity "products" not found. Did you mean "product"?', "invalid_arguments", {"suggestion": "product"}
+    )
+    assert "details" not in outcome.meta, "details belong to the error, not the metadata"
+
+
 def test_a_failure_without_a_code_keeps_none_rather_than_the_servers_default() -> None:
     """The server would call it `tool_error`. None is how a grader knows the code
     is absent and the prose is all there is."""

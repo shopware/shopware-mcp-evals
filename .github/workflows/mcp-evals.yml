@@ -348,7 +348,10 @@ jobs:
                 echo "<details><summary>Raw snapshot diff</summary>"
                 echo ""
                 echo '```diff'
-                git diff -- tool-history/latest.json | head -200
+                # Through a file: with pipefail, `git diff | head` fails the step
+                # with SIGPIPE (exit 141) once the diff is longer than 200 lines.
+                git diff -- tool-history/latest.json > /tmp/drift.diff
+                head -200 /tmp/drift.diff
                 echo '```'
                 echo ""
                 echo "</details>"

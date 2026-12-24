@@ -4,7 +4,7 @@
     "shopware-toolset-enable",
     "shopware-toolsets-list"
   ],
-  "server_instructions": "This MCP server exposes Shopware e-commerce platform capabilities.\nUse entity tools to search, read, and manage shop data.\nThe advertised tool list is not the full catalogue. If no advertised tool matches the requested action, call shopware-tool-search first instead of assuming the action is unsupported; use shopware-toolsets-list and shopware-toolset-enable to make a matched tool callable if your client cannot invoke it inline.\nAll operations respect the authenticated user's ACL permissions.\n",
+  "server_instructions": "This MCP server exposes Shopware e-commerce platform capabilities.\nUse entity tools to search, read, and manage shop data.\nThe advertised tool list is not the full catalogue. If no advertised tool matches the requested action, call shopware-tool-search first instead of assuming the action is unsupported; then find its toolset with shopware-toolsets-list and enable it with shopware-toolset-enable before you call the tool: most clients refuse a tool that is not advertised yet.\nAll operations respect the authenticated user's ACL permissions.\n",
   "tools": [
     {
       "description": "Ranks individual products by units sold in a date range \u2014 best sellers, top performers, which products shifted the most units. Excludes cancelled orders. Provide ISO 8601 dates (e.g. \"2025-01-01\"). Per-product ranking only, not shop-wide money totals over time \u2014 merchant-revenue-report does that. Returns {success, data: {period, bestsellers: [{productId, productNumber, name, totalQuantity, orderCount, totalRevenue}]}}.",
@@ -286,7 +286,7 @@
       "name": "merchant-storefront-search"
     },
     {
-      "description": "The correct tool for count, sum, average, and other aggregate questions. Use this \u2014 not shopware-entity-search \u2014 for any 'how many', 'total value', or 'average' query. Note: entity-search's _meta.total is pagination metadata, not a reporting count. Supports: count, avg, sum, min, max, terms, histogram (date buckets, needs an \"interval\" like \"month\"). Returns only aggregation results, no entity rows. Pass aggregation definitions as Admin API criteria JSON.",
+      "description": "The correct tool for count, sum, total, average, and other aggregate questions. Use this \u2014 not shopware-entity-search \u2014 for any 'how many', 'total value', or 'average' query. Note: entity-search's _meta.total is pagination metadata, not a reporting count. Supports: count, avg, sum, min, max, terms, histogram (date buckets, needs an \"interval\" like \"month\"). Returns only aggregation results, no entity rows. Pass aggregation definitions as Admin API criteria JSON.",
       "inputSchema": {
         "properties": {
           "aggregations": {
@@ -519,7 +519,7 @@
       "name": "shopware-media-upload"
     },
     {
-      "description": "Change the state of an order, its transactions, and/or its deliveries in one call. Looks up the order by orderNumber or orderId. Provide at least one of orderAction, transactionAction, or deliveryAction. Common actions: cancel, process, complete, reopen, paid, refund, ship, retour. Always use dryRun=true (default) to preview available transitions before executing with dryRun=false. See shopware://state-machines resource for all valid states and transitions.",
+      "description": "Deprecated, use shopware-state-transition instead, which also moves transactions and deliveries and every other entity with a state machine. This tool will be removed. Change the state of an order, its transactions, and/or its deliveries in one call. Looks up the order by orderNumber or orderId. Provide at least one of orderAction, transactionAction, or deliveryAction. The transitions are applied one by one: a record that does not offer the action is skipped, and the call stops at the first transition that fails. Each is reported as applied, skipped, failed, notAttempted or indeterminate, and transitions applied before a failure are kept. After indeterminate, read the order before you retry: the transition may already be applied. Common actions: cancel, process, complete, reopen, paid, refund, ship, retour. Always use dryRun=true (default) to preview available transitions before executing with dryRun=false. See shopware://state-machines resource for all valid states and transitions.",
       "inputSchema": {
         "properties": {
           "deliveryAction": {
@@ -552,7 +552,28 @@
       "name": "shopware-order-state"
     },
     {
-      "description": "Read Shopware application configuration values in the core.* namespace. Pass a domain prefix (e.g. \"core.listing\") to get all keys, or a full dotted key to read a single value. For theme appearance settings (colors, logos, fonts), use shopware-theme-config instead. Optionally scope to a sales channel.",
+      "description": "Move records through their state machine in one call, for example set an order to paid, cancelled or shipped, complete an order, mark a transaction as paid, refund or capture a payment, ship a delivery, or move a return, a quote or a subscription on. Works for every entity that has a state machine, and a call can move several records, even of different entities. Before anything is written, the first transition of each record is checked, and the call changes nothing if one is not available. A later transition of the same record depends on the earlier ones and is only checked when it is applied. The transitions are applied one by one: the call stops at the first failure and reports each as applied, failed, notAttempted or indeterminate. Transitions applied before a failure are kept. After indeterminate, read the record before you retry: the transition may already be applied. Always use dryRun=true (default) first: it changes nothing and returns the current state and the available transitions of each record. See the shopware://state-machines resource for all valid states and transitions.",
+      "inputSchema": {
+        "properties": {
+          "dryRun": {
+            "default": true,
+            "description": "Preview without changing anything. Leave true first, then call again with false to apply.",
+            "type": "boolean"
+          },
+          "transitions": {
+            "description": "The transitions as a JSON string: one OBJECT, or an ARRAY of objects that are applied one by one in the given order, at most 100 per call. Each object has \"entity\" (e.g. \"order\", \"order_transaction\", \"order_delivery\"), \"id\" (the record id), \"action\" (the transition, e.g. \"cancel\", \"paid\", \"refund\", \"ship\") and, only when the entity has more than one state field, \"stateField\" (the property name of the field). Example: [{\"entity\":\"order_transaction\",\"id\":\"...\",\"action\":\"paid\"},{\"entity\":\"order\",\"id\":\"...\",\"action\":\"process\"}]",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transitions"
+        ],
+        "type": "object"
+      },
+      "name": "shopware-state-transition"
+    },
+    {
+      "description": "Read shop settings, such as the shop name, from the Shopware application configuration in the core.* namespace. Pass a domain prefix (e.g. \"core.listing\") to get all keys, or a full dotted key to read a single value. For theme appearance settings (colors, logos, fonts), use shopware-theme-config instead. Settings of a single sales channel, such as its active state, languages, currencies and domains, are no system config keys but fields of the sales_channel entity: look them up with shopware-entity-schema and read them with shopware-entity-search. Optionally scope to a sales channel.",
       "inputSchema": {
         "properties": {
           "key": {
@@ -574,7 +595,7 @@
       "name": "shopware-system-config-read"
     },
     {
-      "description": "Modify or overwrite a Shopware system configuration value \u2014 use this whenever the user wants to change, set, or update a config key. Provide the full dotted key (e.g. 'core.basicInformation.shopName') and the new value. dryRun=true (default) shows a before/after diff without saving; set dryRun=false to persist. Optionally scope to a sales channel.",
+      "description": "Modify or overwrite a Shopware system configuration value \u2014 use this whenever the user wants to change, set, or update a config key. Provide the full dotted key (e.g. 'core.basicInformation.shopName') and the new value. dryRun=true (default) shows a before/after diff without saving; set dryRun=false to persist. Settings of a single sales channel, such as its active state, languages, currencies and domains, are no system config keys but fields of the sales_channel entity: change them with shopware-entity-upsert. Optionally scope to a sales channel.",
       "inputSchema": {
         "properties": {
           "dryRun": {
@@ -833,7 +854,7 @@
       ]
     },
     {
-      "description": "Find, read, count, create, update and delete any shop data, such as products, orders, customers and categories, and look up entity fields. Enable it for most data questions and changes.",
+      "description": "Find, read, count, create, update and delete any shop data, such as products, orders, customers and categories, and look up entity fields, including the settings of a sales channel such as maintenance mode. Enable it for most data questions and changes.",
       "name": "entity",
       "title": "Entity tools",
       "tools": [
@@ -885,7 +906,7 @@
       ]
     },
     {
-      "description": "Change the status of an order, its payment or its delivery, for example cancel, mark as paid, refund or ship. Reading orders is in the entity toolset.",
+      "description": "Deprecated, use the state toolset: it covers every state machine. Change the status of an order, its payment or its delivery, for example cancel, mark as paid, refund or ship. Reading orders is in the entity toolset.",
       "name": "order",
       "title": "Order tools",
       "tools": [
@@ -893,7 +914,15 @@
       ]
     },
     {
-      "description": "Read and change shop settings in the core.* system configuration, for all sales channels or one. Theme colors, logos and fonts are in the theme toolset.",
+      "description": "Move orders, payments, deliveries and every other record with a state machine to another state, for example cancel an order, mark it as paid, refund a payment or ship a delivery. Reading the records is in the entity toolset.",
+      "name": "state",
+      "title": "State tools",
+      "tools": [
+        "shopware-state-transition"
+      ]
+    },
+    {
+      "description": "Read and change shop settings in the core.* system configuration, for all sales channels or one. Theme colors, logos and fonts are in the theme toolset. Switches of a single sales channel, such as maintenance mode, its active state or its domains, are no system config: they are fields of the sales_channel entity in the entity toolset.",
       "name": "system-config",
       "title": "System config tools",
       "tools": [

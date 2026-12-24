@@ -64,6 +64,12 @@ def first_entity_id(session: str, endpoint: Endpoint, entity: str) -> str:
     return str(as_object(rows[0]).get("id", "")) if rows else ""
 
 
+def entity_ids(session: str, endpoint: Endpoint, entity: str, limit: int) -> list[str]:
+    """The ids of up to `limit` rows of `entity`, via the core entity-search tool."""
+    resp = mcp_call(session, "shopware-entity-search", {"entity": entity, "limit": limit}, endpoint=endpoint)
+    return [str(rid) for row in data_rows(resp) if (rid := as_object(row).get("id"))]
+
+
 def sellable_products(session: str, endpoint: Endpoint, sales_channel_id: str) -> list[str]:
     """Products the storefront might be able to sell in this sales channel.
 

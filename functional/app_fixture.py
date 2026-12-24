@@ -14,6 +14,8 @@ the app protocol the check needs:
                                  the proof and the app secret
                 POST /confirm    signed with the app secret
   capabilities  POST /tool       `{"success": true, "data": {"echo": <text>}}`
+                POST /broken     HTTP 500 with an HTML error page
+                POST /silent     HTTP 200 with an empty body
                 POST /prompt     one user message
                 POST /resource   `{"uri", "mimeType", "text"}`
 
@@ -44,6 +46,11 @@ from urllib.parse import parse_qsl, urlsplit
 
 APP_NAME = "McpEvalsFixture"
 TOOL_NAME = f"{APP_NAME}-echo"
+# Two tools that fail the way an app does in production: a crashed app answers
+# its framework's error page, a misconfigured one nothing at all.
+BROKEN_TOOL_NAME = f"{APP_NAME}-broken"
+SILENT_TOOL_NAME = f"{APP_NAME}-silent"
+ERROR_PAGE = "<!DOCTYPE html><html><body><h1>500 Internal Server Error</h1></body></html>"
 PROMPT_NAME = f"{APP_NAME}-briefing"
 RESOURCE_URI = "mcp-evals-fixture://status"
 RESOURCE_MIME_TYPE = "application/json"
@@ -144,6 +151,9 @@ class _Handler(BaseHTTPRequestHandler):
         if not verified:
             self._answer(401, {"success": False, "error": "bad signature"})
             return
+        if (raw_answer := _RAW_ANSWERS.get(self.path)) is not None:
+            self._raw(*raw_answer)
+            return
         answer = _ANSWERS.get(self.path)
         if answer is None:
             self._answer(404, {"success": False, "error": f"no POST {self.path}"})
@@ -151,9 +161,12 @@ class _Handler(BaseHTTPRequestHandler):
         self._answer(200, answer(body))
 
     def _answer(self, status: int, body: object) -> None:
-        payload = json.dumps(body).encode()
+        self._raw(status, "application/json", json.dumps(body))
+
+    def _raw(self, status: int, content_type: str, text: str) -> None:
+        payload = text.encode()
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
@@ -188,6 +201,13 @@ _ANSWERS: dict[str, Callable[[object], object]] = {
     "/tool": tool_answer,
     "/prompt": prompt_answer,
     "/resource": resource_answer,
+}
+
+
+# Answers that are no JSON envelope at all: (status, content type, body).
+_RAW_ANSWERS: dict[str, tuple[int, str, str]] = {
+    "/broken": (500, "text/html", ERROR_PAGE),
+    "/silent": (200, "application/json", ""),
 }
 
 

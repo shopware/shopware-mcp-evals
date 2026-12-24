@@ -34,8 +34,9 @@ def test_to_result_carries_the_schema_version_and_every_declared_key() -> None:
     assert set(result) <= declared
     # And the graded producer emits the full contract, not a subset. Excluded:
     # the non-graded producers' keys, and `attempts`/`_line`, which the discovery
-    # worker attaches AFTER to_result rather than to_result itself.
-    graded_only = declared - {"skipped", "skip_reason", "error", "attempts", "_line"}
+    # worker attaches AFTER to_result rather than to_result itself, and
+    # `not_loaded`, which only eval/claude_code.py attaches.
+    graded_only = declared - {"skipped", "skip_reason", "error", "attempts", "_line", "not_loaded"}
     assert graded_only <= set(result)
 
 

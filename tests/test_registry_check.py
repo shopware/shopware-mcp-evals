@@ -113,6 +113,11 @@ def test_a_tool_the_server_grew_is_flagged_as_unclassified() -> None:
     assert "unclassified" in found[0]
 
 
+def test_the_feedback_tool_passes_with_the_privileges_it_declares() -> None:
+    """What the pinned build reported as unclassified: registered, privileges none."""
+    assert rc.problems({"shopware-mcp-feedback": ""}) == []
+
+
 def test_empty_privileges_never_read_as_mutating() -> None:
     """A read tool with no ACL at all is the common case, not a finding."""
     assert not rc.mutates("")

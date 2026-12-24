@@ -106,6 +106,8 @@ they say; see the first bullet of `AGENTS.md` for where that line falls.
 │   └── ci/                # reusable shell helpers used by the workflow (shellcheck-linted)
 ├── eval/
 │   ├── runner.py          # Layer 2: discovery-mode LLM eval (--endpoint admin|store)
+│   ├── claude_code.py     # the same fixtures through local `claude -p`; advisory, never gated
+│   ├── claude_code_proxy.py  # stdio MCP proxy Claude Code talks to: dryRun forced, unsafe not run, every call logged
 │   ├── result_schema.py   # the TypedDicts every JSON shape here is read through
 │   ├── preflight.py       # can the UCP tools execute at all, and if not which gate refused
 │   ├── scoring.py         # results → counts, rates and the gate verdict (pure)
@@ -182,7 +184,7 @@ warnings), `pytest --cov` with a 90% floor, and `shellcheck` — twice: over the
 ```bash
 cp .env.example .env
 # fill in SW_BASE_URL, SW_ACCESS_KEY, SW_SECRET_ACCESS_KEY
-# add ANTHROPIC_API_KEY and/or OPENAI_API_KEY for Layer 2
+# add OPENAI_API_KEY for Layer 2 (there is no team Anthropic key; see .env.example)
 
 pip install -r eval/requirements.txt
 # or use the bundled venv: source .venv/bin/activate
@@ -836,6 +838,43 @@ Three things about a local lane, each of which cost a debugging session:
 - **The journey commits.** Never point `--allow-mutations` at a shop you care
   about.
 
+### Through Claude Code
+
+```bash
+python -m eval.claude_code --id entity_search_orders --model haiku
+python -m eval.claude_code --category unambiguous          # sonnet by default
+python -m eval.claude_code --endpoint store --concurrency 2
+```
+
+Runs each fixture as one `claude -p` with your logged-in Claude Code (no API
+key; it bills your subscription, so concurrency defaults to 1). It measures
+Claude **as driven by Claude Code acting as an MCP client**: Claude Code's own
+system around the model, its tool loading, whether it re-reads `tools/list`
+after `shopware-toolset-enable`, when it stops. That is a different quantity from
+the gated arms, where this repo's loop hands the model tools one turn at a time,
+so the rate is never compared with theirs and never gates. Read it per fixture.
+
+Claude Code is never pointed at the shop. `eval/claude_code_proxy.py` is a stdio
+MCP server between the two that forwards a call only the way the runner would
+make it: `dryRun` forced on a dry-runnable tool, an unsafe or unclassified one
+not forwarded at all (Claude is told it was recorded). It logs every call, and
+the fixture is graded from that log by the runner's own code
+(`is_answering`, `handle_answering_call`, `settle`), so a pass means what it means there.
+`--strict-mcp-config`, `--tools ""` and `--setting-sources ""` keep your own MCP
+servers, built-in tools, settings and hooks out of the run, and it runs in a
+temporary directory so this repository's AGENTS.md, which names every tool, is
+not picked up. The context
+prompt is the runner's (`--context-prompts`), sent as the system prompt.
+
+What it records beyond the runner's fields: `not_loaded`, the tools the model
+called before Claude Code had loaded them. Claude Code refuses those itself
+(`No such tool available`) and they never reach the server: measured on 2.1.337,
+a model that finds a tool through `shopware-tool-search` often calls it straight
+away, gets refused, and enables its toolset after. Each fixture's transcript and
+proxy log stay in `results/claude-code-<ts>/<fixture-id>/`, the report in
+`results/eval-claude-code-<model>-<ts>.json`. The cost is reported as unpriced:
+the subscription has no per-token price.
+
 ## Context prompts
 
 The server ships MCP **prompts** — `ShopwareContextPrompt` and its siblings — and
@@ -868,6 +907,11 @@ procedure, without which no area is reachable and every arm would fail for a
 reason unrelated to the prompt under test. The job summary reports what the
 prompts bought in points, and a per-area table across sets — which is where
 "does an irrelevant prompt hurt" shows up.
+
+A prompt that no owner prefix in `ownership.py` reaches, such as the
+`McpHelloWorld-usage-guide` of an app installed for a manual test, is one CI
+never sends. The runner warns when it sends one, and under CI it stops before
+any model is called. Deactivate what serves it, or narrow the set.
 
 ## Scope
 
